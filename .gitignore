@@ -16,3 +16,6 @@ __pycache__/
 .vscode/
 .DS_Store
 Thumbs.db
+data/*backup*
+data/*.db
+data/*.db-journal
