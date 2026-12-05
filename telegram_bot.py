@@ -19,10 +19,13 @@ load_dotenv(os.path.join(BASE_DIR, ".env"))
 
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 ALLOWED_USER_ID = os.getenv("ALLOWED_USER_ID", "").strip()
+BOT_ACCESS_MODE = os.getenv("BOT_ACCESS_MODE", "public").strip().lower()
 
 if not BOT_TOKEN:
     raise ValueError("Xato: .env faylida TELEGRAM_BOT_TOKEN topilmadi!")
-if ALLOWED_USER_ID and not ALLOWED_USER_ID.isdigit():
+if BOT_ACCESS_MODE not in {"public", "owner"}:
+    raise ValueError("Xato: BOT_ACCESS_MODE qiymati public yoki owner bo'lishi kerak!")
+if BOT_ACCESS_MODE == "owner" and not ALLOWED_USER_ID.isdigit():
     raise ValueError("Xato: .env faylidagi ALLOWED_USER_ID faqat raqamlardan iborat bo'lishi kerak!")
 
 bot = telebot.TeleBot(BOT_TOKEN)
@@ -31,7 +34,9 @@ TELEGRAM_XABAR_ENG_KATTA = 3800
 
 
 def ruxsat_bormi(user_id):
-    return bool(ALLOWED_USER_ID) and str(user_id) == ALLOWED_USER_ID
+    if BOT_ACCESS_MODE == "public":
+        return True
+    return str(user_id) == ALLOWED_USER_ID
 
 
 def ruxsat_yoq(message):
@@ -163,9 +168,19 @@ def boshlash(message):
     if not ruxsat_bormi(message.from_user.id):
         ruxsat_yoq(message)
         return
+    umumiy_royxat_eslatmasi = ""
+    yordamchi_turi = "shaxsiy yordamchisi"
+    if BOT_ACCESS_MODE == "public":
+        yordamchi_turi = "ochiq sinov yordamchisi"
+        umumiy_royxat_eslatmasi = (
+            "Ommaviy sinov: vazifalar ro'yxati barcha foydalanuvchilar uchun umumiy. "
+            "Qo'shilgan, tahrirlangan yoki o'chirilgan vazifalarni boshqalar ham ko'radi.\n"
+            "/plan buyrug'i bot egasining Gemini API kvotasidan foydalanadi.\n\n"
+        )
+
     matn = (
-        f"Salom, {message.from_user.first_name}! LifeOS v1.1 shaxsiy yordamchisi tayyor.\n"
-        f"Sizning Telegram ID: {message.from_user.id}\n\n"
+        f"Salom, {message.from_user.first_name}! LifeOS v1.1 {yordamchi_turi} tayyor.\n"
+        f"{umumiy_royxat_eslatmasi}"
         "Mavjud buyruqlar:\n"
         "/tasks — Vazifalar ro'yxati va boshqaruv tugmalari (✅ ✏️ 🗑)\n"
         "/add Soha | Vazifa nomi — Yangi vazifa qo'shish\n"

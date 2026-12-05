@@ -117,6 +117,20 @@ CREATE TABLE IF NOT EXISTS daily_plans (
 | `created_at` | `TEXT NOT NULL` | Reja ilk yaratilgan UTC vaqt. Qayta tuzilganda o'zgarmaydi. |
 | `updated_at` | `TEXT NOT NULL` | Reja oxirgi marta yangilangan UTC vaqt. Ilova har yangilashda bu maydonni o'zgartiradi. |
 
+## `migration_log` texnik jadvali
+
+JSON dan SQLite ga ko'chirish skripti bu jadvaldan migratsiyani qayta-qayta ishga tushirishni xavfsiz qilish uchun foydalanadi. U foydalanuvchi vazifasi emas, balki manba faylining xeshi va ko'chirilgan SQLite ID larini qayd etadi.
+
+| Ustun | Turi va qoida | Vazifasi |
+| --- | --- | --- |
+| `source_path` | `TEXT PRIMARY KEY` | Ko'chirilgan manba faylining nisbiy yo'li. Har manba uchun bitta migratsiya qaydi bo'ladi. |
+| `source_sha256` | `TEXT NOT NULL` | Migratsiya vaqtida JSON baytlaridan hisoblangan xesh. Manba o'zgarsa, avtomatik qayta import to'xtatiladi. |
+| `imported_count` | `INTEGER NOT NULL` | Shu migratsiyada ko'chirilgan qatorlar soni. Manba ro'yxati bilan solishtirish uchun ishlatiladi. |
+| `task_ids_json` | `TEXT NOT NULL` | Manbadagi tartib bo'yicha yaratilgan SQLite `tasks.id` qiymatlari ro'yxati. Takroriy manba qatorlarini ham alohida saqlaydi. |
+| `migrated_at` | `TEXT NOT NULL` | Migratsiya qaydi yozilgan UTC vaqt. |
+
+Bu jadval migratsiya skriptida `CREATE TABLE IF NOT EXISTS` bilan yaratiladi. Vazifalar va migratsiya qaydi bitta tranzaksiyada saqlanadi; xato bo'lsa, ikkalasi ham qaytariladi.
+
 ## Bo'sh qiymatlar va sanalarni tekshirish
 
 - `title`, `content`, `domain`, `status`, `priority`, `created_at`, `note_date`, `plan_date`, `updated_at` majburiy maydonlardir.
