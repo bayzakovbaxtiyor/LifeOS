@@ -1,6 +1,6 @@
 # LifeOS ma'lumotlar bazasi tuzilmasi
 
-Ushbu hujjat LifeOS ning SQLite bazasi uchun birinchi sxemani belgilaydi. Unda vazifalar, kunlik qaydlar va kunlik rejalar uchun jadvallar, ustunlar, qiymat qoidalari va JSON dan ko'chirish xaritasi berilgan. Bu bosqichda mavjud JSON fayllari o'zgartirilmaydi.
+Ushbu hujjat LifeOS ning SQLite sxemasi va ma'lumotlar qatlami qoidalarini belgilaydi. Unda vazifalar, kunlik qaydlar va kunlik rejalar uchun jadvallar, ustunlar hamda JSON dan ko'chirish xaritasi berilgan. Eski `data/tasks.json` manba nusxasi saqlanadi; kundalik vazifa amallari `data/lifeos.db` bazasida bajariladi.
 
 ## Umumiy qoidalar
 
@@ -9,6 +9,29 @@ Ushbu hujjat LifeOS ning SQLite bazasi uchun birinchi sxemani belgilaydi. Unda v
 - Majburiy matn qiymatlari saqlashdan oldin bosh va oxiridagi bo'shliqlardan tozalanadi. Bo'sh yoki faqat bo'shliqdan iborat qiymat qabul qilinmaydi.
 - `deadline` qiymati bo'lmasa `NULL` saqlanadi. Bo'sh matn ishlatilmaydi.
 - Sana maydonlari ilova qatlamida haqiqiy kalendar sana ekaniga tekshiriladi. Jadvaldagi `GLOB` tekshiruvi faqat yozilish shaklini nazorat qiladi.
+
+## Ma'lumotlar qatlami
+
+`database.py` barcha ilova SQL so'rovlarining yagona joyidir. Telegram bot, terminal boshqaruvi, AI rejalashtiruvchisi va migratsiya skripti bazaga shu moduldagi funksiyalar orqali murojaat qiladi.
+
+`LIFEOS_DB_PATH` muhit sozlamasi baza faylini tanlaydi. U yo'q bo'lsa, barcha ishga tushirish usullari `data/lifeos.db` ni ishlatadi. Sinov jarayonida uni vaqtincha `data/lifeos_test.db` ga o'rnatib, testlardan so'ng olib tashlash mumkin. CLI, Telegram bot va AI rejalashtiruvchisi `.env` faylini bazani yuklashdan oldin o'qiydi, shu sababli tanlangan yo'l ular uchun bir xil bo'ladi.
+
+| Funksiya | Vazifasi | Natijasi |
+| --- | --- | --- |
+| `connection_manager(db_path)` | Baza ulanishini ochadi, tranzaksiyani yakunlaydi va ulanishni yopadi. | `with` ichida ishlatiladigan ulanish. |
+| `initialize_database(db_path)` | Jadvallar va indeksni ular yo'q bo'lsa yaratadi. | Hech narsa qaytarmaydi. |
+| `add_task(title, domain, priority, deadline, db_path)` | Takrorlanmagan vazifani qo'shadi. | Yangi vazifa maydonlari lug'ati. |
+| `get_tasks(status, db_path)` | Barcha vazifalarni yoki berilgan holatdagilarni oladi. | Vazifalar lug'atlari ro'yxati. |
+| `get_task(task_id, db_path)` | Doimiy ID bo'yicha bitta vazifani oladi. | Vazifa lug'ati yoki `None`. |
+| `complete_task(task_id, db_path)` | Vazifani bajarildi deb belgilaydi. | Yangilangan vazifa yoki `None`. |
+| `update_task(task_id, ..., db_path)` | Vazifa maydonlarini yangilaydi. | Yangilangan vazifa yoki `None`. |
+| `delete_task(task_id, db_path)` | Vazifani o'chiradi. | O'chirilgan vazifa yoki `None`. |
+
+`add_task`, `get_tasks`, `complete_task`, `update_task` va `delete_task` SQLite tranzaksiyasidan foydalanadi. Yozish amallari o'zgarishni boshlashdan oldin yozuv qulfini oladi. Qiymatlar parametrli so'rovlar orqali uzatiladi.
+
+Vazifalar ro'yxatida `#id` ko'rsatiladi. Telegram buyruqlari (`/done`, `/edit`, `/del`), inline tugmalar va terminal boshqaruvi aynan shu doimiy ID bilan ishlaydi. Vazifa o'chirilganda qolgan ID lar o'zgarmaydi; yangi vazifaga yangi ID beriladi.
+
+`DatabaseLockedError` bazaning bandligini, `DatabasePathError` fayl manzili yoki ruxsat muammosini, `DatabaseConstraintError` jadval qoidasi buzilganini bildiradi. Bularning barchasi `DatabaseError` turidan kelib chiqadi va foydalanuvchiga maxfiy ma'lumotlarsiz tushunarli sabab ko'rsatadi.
 
 ## `tasks` jadvali
 
@@ -141,9 +164,9 @@ Bu jadval migratsiya skriptida `CREATE TABLE IF NOT EXISTS` bilan yaratiladi. Va
 - `status` faqat `pending` yoki `done`; `priority` faqat 1, 2 yoki 3 bo'lishi mumkin.
 - `status` va `completed_at` o'zaro mos bo'lishi shart. Bajarilmagan vazifada tugallangan vaqt bo'lmaydi; bajarilgan vazifada bo'lishi shart.
 
-## JSON ma'lumotlarini kelajakda ko'chirish xaritasi
+## JSON dan SQLite ga ko'chirish xaritasi
 
-Bu xarita keyingi ko'chirish darsi uchun; hozir hech qanday ma'lumot ko'chirilmaydi.
+Bu xarita `data/tasks.json` dan SQLite ga bajarilgan ko'chirishda qo'llanilgan qoidalarni ko'rsatadi. Migratsiya natijasi `migration_log` jadvalida qayd etiladi; skript qayta ishga tushsa, vazifalarni takroran qo'shmaydi.
 
 | Eski `tasks.json` maydoni | Yangi `tasks` maydoni | Ko'chirish qoidasi |
 | --- | --- | --- |
@@ -160,4 +183,4 @@ Bu xarita keyingi ko'chirish darsi uchun; hozir hech qanday ma'lumot ko'chirilma
 
 - `daily_notes` va `daily_plans` da sanaga `UNIQUE` qo'yiladi: bir sanada bitta joriy qayd va bitta joriy reja bo'ladi.
 - Rejalarning eski nusxalari bu sxemada alohida saqlanmaydi. Rejalar tarixi kerak bo'lsa, keyingi versiyada `daily_plan_history` jadvalini qo'shish masalasi ko'rib chiqiladi.
-- LifeOS hozir bitta foydalanuvchiga mo'ljallangan. Shu sababli alohida foydalanuvchilar jadvali va tashqi kalit hozircha kerak emas.
+- Telegram bot ommaviy sinov rejimida ishlasa, barcha foydalanuvchilar bir xil vazifalar ro'yxatini ko'radi. Hozir alohida foydalanuvchi ma'lumotlari saqlanmaydi.

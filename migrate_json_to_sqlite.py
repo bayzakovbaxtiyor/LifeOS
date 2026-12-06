@@ -3,7 +3,6 @@
 import hashlib
 import json
 import os
-import sqlite3
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -95,39 +94,6 @@ def _json_vazifalarini_tekshirish(asl_bytes):
     return tayyor_vazifalar
 
 
-def _migratsiya_jadvalini_yaratish(conn):
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS migration_log (
-            source_path TEXT PRIMARY KEY,
-            source_sha256 TEXT NOT NULL,
-            imported_count INTEGER NOT NULL CHECK (imported_count >= 0),
-            task_ids_json TEXT NOT NULL,
-            migrated_at TEXT NOT NULL
-        )
-        """
-    )
-
-
-def _moslikni_tekshirish(conn, vazifalar, task_ids):
-    if len(vazifalar) != len(task_ids) or len(set(task_ids)) != len(task_ids):
-        raise MigratsiyaXatosi("JSON va migratsiya qaydlaridagi vazifalar soni mos emas.")
-
-    for tartib, (kutilgan, task_id) in enumerate(zip(vazifalar, task_ids), start=1):
-        qator = conn.execute(
-            "SELECT title, domain, status FROM tasks WHERE id = ?",
-            (task_id,),
-        ).fetchone()
-        if qator is None:
-            raise MigratsiyaXatosi(f"SQLite bazasida {tartib}-vazifa topilmadi.")
-        if (
-            qator["title"] != kutilgan["title"]
-            or qator["domain"] != kutilgan["domain"]
-            or qator["status"] != kutilgan["status"]
-        ):
-            raise MigratsiyaXatosi(f"{tartib}-vazifaning nomi, sohasi yoki holati mos emas.")
-
-
 def migratsiya_qilish():
     if not JSON_PATH.is_file():
         raise MigratsiyaXatosi("data/tasks.json fayli topilmadi.")
@@ -137,99 +103,16 @@ def migratsiya_qilish():
     vazifalar = _json_vazifalarini_tekshirish(asl_bytes)
     source_sha256 = hashlib.sha256(asl_bytes).hexdigest()
 
-    database.bazani_yaratish(str(DB_PATH))
-    task_ids = []
-    oldin_bajarilgan = False
-
-    with database.db_ulaning(str(DB_PATH)) as conn:
-        _migratsiya_jadvalini_yaratish(conn)
-        qayd = conn.execute(
-            "SELECT source_sha256, imported_count, task_ids_json "
-            "FROM migration_log WHERE source_path = ?",
-            (SOURCE_KEY,),
-        ).fetchone()
-
-        if qayd is not None:
-            if qayd["source_sha256"] != source_sha256:
-                raise MigratsiyaXatosi(
-                    "tasks.json migratsiyadan keyin o'zgargan. "
-                    "Takror yozuv chiqmasligi uchun avtomatik ko'chirish to'xtatildi. "
-                    "Yangi zaxira va alohida solishtirishdan so'ng davom eting."
-                )
-            if qayd["imported_count"] != len(vazifalar):
-                raise MigratsiyaXatosi("Migratsiya qaydidagi son JSON dagi vazifalar soniga mos emas.")
-            try:
-                task_ids = json.loads(qayd["task_ids_json"])
-            except json.JSONDecodeError as xato:
-                raise MigratsiyaXatosi("Migratsiya qaydini o'qib bo'lmadi.") from xato
-            _moslikni_tekshirish(conn, vazifalar, task_ids)
-            oldin_bajarilgan = True
-        else:
-            mavjud_soni = conn.execute("SELECT count(*) FROM tasks").fetchone()[0]
-            if mavjud_soni:
-                raise MigratsiyaXatosi(
-                    "lifeos.db ichida vazifalar bor, lekin bu JSON uchun migratsiya qaydi yo'q. "
-                    "Takror yozuvlarning oldini olish uchun avtomatik import qilinmadi."
-                )
-
-            for vazifa in vazifalar:
-                cursor = conn.execute(
-                    """
-                    INSERT INTO tasks (
-                        title, domain, status, priority, deadline,
-                        created_at, completed_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        vazifa["title"],
-                        vazifa["domain"],
-                        vazifa["status"],
-                        vazifa["priority"],
-                        vazifa["deadline"],
-                        vazifa["created_at"],
-                        vazifa["completed_at"],
-                    ),
-                )
-                task_ids.append(cursor.lastrowid)
-
-            _moslikni_tekshirish(conn, vazifalar, task_ids)
-            conn.execute(
-                """
-                INSERT INTO migration_log (
-                    source_path, source_sha256, imported_count,
-                    task_ids_json, migrated_at
-                ) VALUES (?, ?, ?, ?, ?)
-                """,
-                (
-                    SOURCE_KEY,
-                    source_sha256,
-                    len(vazifalar),
-                    json.dumps(task_ids),
-                    _utc_vaqt(),
-                ),
-            )
-
-        joriy_hash = hashlib.sha256(JSON_PATH.read_bytes()).hexdigest()
-        if joriy_hash != source_sha256:
-            raise MigratsiyaXatosi("JSON fayli migratsiya davomida o'zgardi; tranzaksiya bekor qilindi.")
-
-    # Commitdan keyin ham alohida ulanishda solishtirib tasdiqlaydi.
-    if oldin_bajarilgan:
-        task_ids = json.loads(qayd["task_ids_json"])
+    natija = database.import_tasks_from_json(
+        vazifalar,
+        SOURCE_KEY,
+        source_sha256,
+        db_path=str(DB_PATH),
+    )
     if hashlib.sha256(JSON_PATH.read_bytes()).hexdigest() != source_sha256:
         raise MigratsiyaXatosi("JSON fayli tekshiruv paytida o'zgardi; u o'chirilmadi.")
-    with database.db_ulaning(str(DB_PATH)) as conn:
-        _moslikni_tekshirish(conn, vazifalar, task_ids)
-        baza_soni = conn.execute("SELECT count(*) FROM tasks").fetchone()[0]
-        if not oldin_bajarilgan and baza_soni != len(vazifalar):
-            raise MigratsiyaXatosi("Migratsiyadan keyingi umumiy vazifalar soni mos emas.")
-
-    return {
-        "count": len(vazifalar),
-        "already_done": oldin_bajarilgan,
-        "json_hash": source_sha256,
-        "db_count": baza_soni,
-    }
+    natija["json_hash"] = source_sha256
+    return natija
 
 
 def main():
@@ -239,7 +122,7 @@ def main():
         print(f"Migratsiya to'xtatildi: {xato}")
         print("Asl data/tasks.json fayli saqlanib qoldi.")
         return 1
-    except (OSError, sqlite3.Error) as xato:
+    except (OSError, database.DatabaseError) as xato:
         print(f"Migratsiya texnik xato sababli to'xtadi: {type(xato).__name__}.")
         print("Asl data/tasks.json fayli saqlanib qoldi.")
         return 1

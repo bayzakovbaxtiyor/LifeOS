@@ -7,10 +7,10 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import errors, types
 
-from task_manager import vazifalarni_yuklash
-
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(os.path.join(BASE_DIR, ".env"))
+
+import database
 
 PROFIL_FILE = os.path.join(BASE_DIR, "data", "profil.json")
 PLAN_FILE = os.path.join(BASE_DIR, "data", "daily_plan.txt")
@@ -70,12 +70,11 @@ def kunlik_reja_tuzish():
         return "AI reja tuzilmadi: .env faylida LLM_API_KEY sozlanmagan."
 
     try:
-        vazifalar = vazifalarni_yuklash()
-    except (OSError, json.JSONDecodeError):
-        logger.warning("Vazifalar faylini o'qib bo'lmadi.")
-        return "Vazifalar faylini o'qib bo'lmadi. Fayl mazmunini tekshiring."
+        bajarilmaganlar = database.get_tasks(status="pending")
+    except database.DatabaseError as xato:
+        logger.warning("Vazifalar bazasidan o'qish amalga oshmadi: xato_turi=%s", type(xato).__name__)
+        return str(xato)
 
-    bajarilmaganlar = [v for v in vazifalar if not v.get("bajarildi", False)]
     if not bajarilmaganlar:
         return "Hozir bajarilmagan vazifalar yo'q. Yangi vazifa qo'shish uchun /add buyrug'idan foydalaning."
 

@@ -4,18 +4,12 @@ import telebot
 from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 from telebot.apihelper import ApiTelegramException
 from dotenv import load_dotenv
-from task_manager import (
-    vazifalarni_yuklash,
-    vazifa_qoshish,
-    vazifani_bajarildi_deb_belgilash,
-    vazifa_holatini_almashtirish,
-    vazifani_tahrirlash,
-    vazifani_ochirish,
-)
-from ai_planner import kunlik_reja_tuzish
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(os.path.join(BASE_DIR, ".env"))
+
+import database
+from ai_planner import kunlik_reja_tuzish
 
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 ALLOWED_USER_ID = os.getenv("ALLOWED_USER_ID", "").strip()
@@ -31,6 +25,10 @@ if BOT_ACCESS_MODE == "owner" and not ALLOWED_USER_ID.isdigit():
 bot = telebot.TeleBot(BOT_TOKEN)
 logger = logging.getLogger("lifeos.telegram_bot")
 TELEGRAM_XABAR_ENG_KATTA = 3800
+
+
+def baza_xatosini_qayd_et(xato, amal):
+    logger.warning("Baza amali bajarilmadi: amal=%s, xato_turi=%s", amal, type(xato).__name__)
 
 
 def ruxsat_bormi(user_id):
@@ -133,29 +131,30 @@ def telegram_idni_korsat(message):
 
 
 def royxat_va_tugmalar():
-    vazifalar = vazifalarni_yuklash()
+    vazifalar = database.get_tasks()
     if not vazifalar:
         return "📭 Hozircha vazifalar ro'yxati bo'sh.\nYangi qo'shish: /add Soha | Vazifa nomi", None
 
     qatorlar = ["📋 LIFEOS VAZIFALAR RO'YXATI:\n"]
     klaviatura = InlineKeyboardMarkup(row_width=3)
 
-    for i, v in enumerate(vazifalar, start=1):
-        bajarildi = v.get("bajarildi", False)
+    for v in vazifalar:
+        bajarildi = v["status"] == "done"
         holat = "✅" if bajarildi else "⏳"
-        qatorlar.append(f"{i}. {holat} [{v.get('soha', 'Umumiy')}] {v.get('nom')}")
+        task_id = v["id"]
+        qatorlar.append(f"#{task_id} {holat} [{v['domain']}] {v['title']}")
 
         holat_tugma = InlineKeyboardButton(
-            text=f"{i}. {'↩️' if bajarildi else '✅'}",
-            callback_data=f"toggle_{i - 1}",
+            text=f"#{task_id} {'↩️' if bajarildi else '✅'}",
+            callback_data=f"toggle_{task_id}",
         )
         tahrir_tugma = InlineKeyboardButton(
-            text=f"{i}. ✏️",
-            callback_data=f"edit_{i - 1}",
+            text=f"#{task_id} ✏️",
+            callback_data=f"edit_{task_id}",
         )
         ochirish_tugma = InlineKeyboardButton(
-            text=f"{i}. 🗑",
-            callback_data=f"del_{i - 1}",
+            text=f"#{task_id} 🗑",
+            callback_data=f"del_{task_id}",
         )
         klaviatura.add(holat_tugma, tahrir_tugma, ochirish_tugma)
 
@@ -184,9 +183,9 @@ def boshlash(message):
         "Mavjud buyruqlar:\n"
         "/tasks — Vazifalar ro'yxati va boshqaruv tugmalari (✅ ✏️ 🗑)\n"
         "/add Soha | Vazifa nomi — Yangi vazifa qo'shish\n"
-        "/edit 1 Soha | Yangi nom — Vazifani tahrirlash (yoki /edit 1 Yangi nom)\n"
-        "/del 1 — Vazifani o'chirish\n"
-        "/done 1 — Vazifani bajarildi deb belgilash\n"
+        "/edit 14 Soha | Yangi nom — ID bo'yicha tahrirlash (yoki /edit 14 Yangi nom)\n"
+        "/del 14 — ID bo'yicha o'chirish\n"
+        "/done 14 — ID bo'yicha bajarildi deb belgilash\n"
         "/plan — sun'iy intellekt yordamida bugungi reja tuzish"
     )
     bot.reply_to(message, matn)
@@ -197,8 +196,12 @@ def vazifalar_royxati(message):
     if not ruxsat_bormi(message.from_user.id):
         ruxsat_yoq(message)
         return
-    matn, klaviatura = royxat_va_tugmalar()
-    bot.reply_to(message, matn, reply_markup=klaviatura)
+    try:
+        matn, klaviatura = royxat_va_tugmalar()
+        bot.reply_to(message, matn, reply_markup=klaviatura)
+    except database.DatabaseError as xato:
+        baza_xatosini_qayd_et(xato, "vazifalarni_olish")
+        bot.reply_to(message, str(xato))
 
 
 @bot.message_handler(commands=["add"])
@@ -219,8 +222,12 @@ def vazifa_qoshish_tg(message):
         bot.reply_to(message, "Soha va vazifa nomi bo'sh bo'lmasligi kerak.")
         return
 
-    vazifa_qoshish(nom, soha)
-    bot.reply_to(message, f"✅ Saqlandi: [{soha}] {nom}")
+    try:
+        database.add_task(nom, soha)
+        bot.reply_to(message, f"✅ Saqlandi: [{soha}] {nom}")
+    except (database.DatabaseError, ValueError) as xato:
+        baza_xatosini_qayd_et(xato, "vazifa_qoshish")
+        bot.reply_to(message, str(xato))
 
 
 @bot.message_handler(commands=["edit"])
@@ -234,13 +241,16 @@ def vazifa_tahrirlash_tg(message):
         bot.reply_to(
             message,
             "Format xato. Quyidagicha yozing:\n"
-            "/edit 1 Savdo | Narx hajmi tahlilini o'rganish\n"
+            "/edit 14 Savdo | Narx hajmi tahlilini o'rganish\n"
             "yoki sohani o'zgartirmasdan:\n"
-            "/edit 1 Volume Profile o'rganish",
+            "/edit 14 Volume Profile o'rganish",
         )
         return
 
-    indeks = int(bolaklar[0]) - 1
+    task_id = int(bolaklar[0])
+    if task_id < 1:
+        bot.reply_to(message, "Vazifa ID raqami 1 yoki undan katta bo'lishi kerak.")
+        return
     yangi_qism = bolaklar[1].strip()
 
     if "|" in yangi_qism:
@@ -252,14 +262,25 @@ def vazifa_tahrirlash_tg(message):
         bot.reply_to(message, "Yangi vazifa nomi bo'sh bo'lmasligi kerak.")
         return
 
-    yangilangan = vazifani_tahrirlash(indeks, yangi_nom, yangi_soha or None)
+    try:
+        joriy = database.get_task(task_id)
+        if joriy is None:
+            bot.reply_to(message, "Bunday ID li vazifa topilmadi. Avval /tasks ni ko'ring.")
+            return
+        yangilangan = database.update_task(
+            task_id, title=yangi_nom, domain=yangi_soha or None
+        )
+    except (database.DatabaseError, ValueError) as xato:
+        baza_xatosini_qayd_et(xato, "vazifani_tahrirlash")
+        bot.reply_to(message, str(xato))
+        return
     if not yangilangan:
-        bot.reply_to(message, "Bunday raqamli vazifa topilmadi. Avval /tasks ni ko'ring.")
+        bot.reply_to(message, "Bunday ID li vazifa topilmadi. Avval /tasks ni ko'ring.")
         return
 
     bot.reply_to(
         message,
-        f"✏️ Tahrirlandi (#{indeks + 1}): [{yangilangan['soha']}] {yangilangan['nom']}",
+        f"✏️ Tahrirlandi (#{task_id}): [{yangilangan['domain']}] {yangilangan['title']}",
     )
 
 
@@ -270,16 +291,24 @@ def vazifa_ochirish_tg(message):
         return
     qism = message.text.split(" ", 1)
     if len(qism) < 2 or not qism[1].strip().isdigit():
-        bot.reply_to(message, "Vazifa raqamini kiriting. Misol: /del 1")
+        bot.reply_to(message, "Vazifa ID raqamini kiriting. Misol: /del 14")
         return
 
-    indeks = int(qism[1].strip()) - 1
-    ochirilgan = vazifani_ochirish(indeks)
+    task_id = int(qism[1].strip())
+    if task_id < 1:
+        bot.reply_to(message, "Vazifa ID raqami 1 yoki undan katta bo'lishi kerak.")
+        return
+    try:
+        ochirilgan = database.delete_task(task_id)
+    except database.DatabaseError as xato:
+        baza_xatosini_qayd_et(xato, "vazifani_ochirish")
+        bot.reply_to(message, str(xato))
+        return
     if not ochirilgan:
-        bot.reply_to(message, "Bunday raqamli vazifa topilmadi. Avval /tasks ni ko'ring.")
+        bot.reply_to(message, "Bunday ID li vazifa topilmadi. Avval /tasks ni ko'ring.")
         return
 
-    bot.reply_to(message, f"🗑 O'chirildi: [{ochirilgan.get('soha', 'Umumiy')}] {ochirilgan['nom']}")
+    bot.reply_to(message, f"🗑 O'chirildi: [{ochirilgan['domain']}] {ochirilgan['title']}")
 
 
 @bot.message_handler(commands=["done"])
@@ -289,16 +318,24 @@ def vazifa_bajarildi_tg(message):
         return
     qism = message.text.replace("/done", "", 1).strip()
     if not qism.isdigit():
-        bot.reply_to(message, "Vazifa raqamini kiriting. Misol: /done 1")
+        bot.reply_to(message, "Vazifa ID raqamini kiriting. Misol: /done 14")
         return
 
-    indeks = int(qism) - 1
-    bajarilgan_vazifa = vazifani_bajarildi_deb_belgilash(indeks)
+    task_id = int(qism)
+    if task_id < 1:
+        bot.reply_to(message, "Vazifa ID raqami 1 yoki undan katta bo'lishi kerak.")
+        return
+    try:
+        bajarilgan_vazifa = database.complete_task(task_id)
+    except database.DatabaseError as xato:
+        baza_xatosini_qayd_et(xato, "vazifani_bajarish")
+        bot.reply_to(message, str(xato))
+        return
     if bajarilgan_vazifa is None:
-        bot.reply_to(message, "Bunday raqamli vazifa topilmadi. Avval /tasks ni ko'ring.")
+        bot.reply_to(message, "Bunday ID li vazifa topilmadi. Avval /tasks ni ko'ring.")
         return
 
-    bot.reply_to(message, f"🎉 Bajarildi deb belgilandi: {bajarilgan_vazifa['nom']}")
+    bot.reply_to(message, f"🎉 Bajarildi deb belgilandi: {bajarilgan_vazifa['title']}")
 
 
 @bot.callback_query_handler(func=lambda call: True)
@@ -311,23 +348,45 @@ def tugma_bosilganda(call):
         bot.answer_callback_query(call.id, "Tugma ma'lumoti noto'g'ri.", show_alert=True)
         return
 
-    amal, indeks_str = call.data.split("_", 1)
-    if amal not in {"toggle", "edit", "del"} or not indeks_str.isdigit():
+    amal, task_id_str = call.data.split("_", 1)
+    if amal not in {"toggle", "edit", "del"} or not task_id_str.isdigit():
         bot.answer_callback_query(call.id, "Tugma ma'lumoti noto'g'ri.", show_alert=True)
         return
-    indeks = int(indeks_str)
-    vazifalar = vazifalarni_yuklash()
-
-    if indeks < 0 or indeks >= len(vazifalar):
+    task_id = int(task_id_str)
+    if task_id < 1:
         bot.answer_callback_query(call.id, "Bu vazifa topilmadi yoki o'chirilgan.", show_alert=True)
         return
 
-    if amal == "toggle":
-        yangilangan_vazifa = vazifa_holatini_almashtirish(indeks)
-        if yangilangan_vazifa is None:
+    try:
+        joriy = database.get_task(task_id)
+        if joriy is None:
             bot.answer_callback_query(call.id, "Bu vazifa topilmadi yoki o'chirilgan.", show_alert=True)
             return
-        bot.answer_callback_query(call.id, "Holat yangilandi!")
+        if amal == "toggle":
+            yangilangan_vazifa = database.toggle_task_status(task_id)
+            if yangilangan_vazifa is None:
+                bot.answer_callback_query(call.id, "Bu vazifa topilmadi yoki o'chirilgan.", show_alert=True)
+                return
+            bot.answer_callback_query(call.id, "Holat yangilandi!")
+        elif amal == "del":
+            ochirilgan = database.delete_task(task_id)
+            if ochirilgan is None:
+                bot.answer_callback_query(call.id, "Bu vazifa topilmadi yoki o'chirilgan.", show_alert=True)
+                return
+            bot.answer_callback_query(call.id, f"O'chirildi: {ochirilgan['title']}")
+        elif amal == "edit":
+            bot.answer_callback_query(call.id)
+            sorov = bot.send_message(
+                call.message.chat.id,
+                f"✏️ #{task_id} vazifani tahrirlash:\n"
+                f"Hozirgi: [{joriy['domain']}] {joriy['title']}\n\n"
+                "Yangi matnni yuboring (masalan: `Savdo | Tarixiy ma'lumotlarda sinash` yoki yangi nomning o'zi).\n"
+                "Bekor qilish uchun /cancel yozing.",
+                parse_mode="Markdown",
+            )
+            bot.register_next_step_handler(sorov, tahrirni_saqlash, task_id)
+            return
+
         matn, klaviatura = royxat_va_tugmalar()
         try:
             bot.edit_message_text(
@@ -338,39 +397,12 @@ def tugma_bosilganda(call):
             )
         except ApiTelegramException:
             pass
-
-    elif amal == "del":
-        ochirilgan = vazifani_ochirish(indeks)
-        if ochirilgan is None:
-            bot.answer_callback_query(call.id, "Bu vazifa topilmadi yoki o'chirilgan.", show_alert=True)
-            return
-        bot.answer_callback_query(call.id, f"O'chirildi: {ochirilgan['nom']}")
-        matn, klaviatura = royxat_va_tugmalar()
-        try:
-            bot.edit_message_text(
-                chat_id=call.message.chat.id,
-                message_id=call.message.message_id,
-                text=matn,
-                reply_markup=klaviatura,
-            )
-        except ApiTelegramException:
-            pass
-
-    elif amal == "edit":
-        bot.answer_callback_query(call.id)
-        joriy = vazifalar[indeks]
-        sorov = bot.send_message(
-            call.message.chat.id,
-            f"✏️ #{indeks + 1} vazifani tahrirlash:\n"
-            f"Hozirgi: [{joriy.get('soha', 'Umumiy')}] {joriy.get('nom')}\n\n"
-            "Yangi matnni yuboring (masalan: `Savdo | Tarixiy ma'lumotlarda sinash` yoki yangi nomning o'zi).\n"
-            "Bekor qilish uchun /cancel yozing.",
-            parse_mode="Markdown",
-        )
-        bot.register_next_step_handler(sorov, tahrirni_saqlash, indeks)
+    except (database.DatabaseError, ValueError) as xato:
+        baza_xatosini_qayd_et(xato, f"tugma_{amal}")
+        bot.answer_callback_query(call.id, str(xato), show_alert=True)
 
 
-def tahrirni_saqlash(message, indeks):
+def tahrirni_saqlash(message, task_id):
     if not ruxsat_bormi(message.from_user.id):
         ruxsat_yoq(message)
         return
@@ -392,7 +424,12 @@ def tahrirni_saqlash(message, indeks):
         bot.reply_to(message, "Vazifa nomi bo'sh bo'lmasligi kerak. Qaytadan urinib ko'ring.")
         return
 
-    yangilangan = vazifani_tahrirlash(indeks, yangi_nom, yangi_soha or None)
+    try:
+        yangilangan = database.update_task(task_id, title=yangi_nom, domain=yangi_soha or None)
+    except (database.DatabaseError, ValueError) as xato:
+        baza_xatosini_qayd_et(xato, "tugmadan_tahrirlash")
+        bot.reply_to(message, str(xato))
+        return
     if not yangilangan:
         bot.reply_to(message, "Vazifa topilmadi.")
         return
@@ -400,7 +437,7 @@ def tahrirni_saqlash(message, indeks):
     royxat_matn, klaviatura = royxat_va_tugmalar()
     bot.send_message(
         message.chat.id,
-        f"✅ Tahrirlandi: [{yangilangan['soha']}] {yangilangan['nom']}\n\n{royxat_matn}",
+        f"✅ Tahrirlandi: [{yangilangan['domain']}] {yangilangan['title']}\n\n{royxat_matn}",
         reply_markup=klaviatura,
     )
 
@@ -420,5 +457,10 @@ def ai_reja_tg(message):
 
 
 if __name__ == "__main__":
-    print("LifeOS Telegram yordamchisi v1.1 ishga tushdi. To'xtatish uchun Ctrl + C bosing.")
+    try:
+        database.initialize_database()
+    except database.DatabaseError as xato:
+        print(f"Baza tayyorlanmadi: {xato}")
+        raise SystemExit(1) from xato
+    print("LifeOS Telegram yordamchisi ishga tushdi. To'xtatish uchun Ctrl + C bosing.")
     bot.infinity_polling(skip_pending=True)
