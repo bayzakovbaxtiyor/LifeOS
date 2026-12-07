@@ -21,6 +21,14 @@ Ushbu hujjat LifeOS ning SQLite sxemasi va ma'lumotlar qatlami qoidalarini belgi
 | `connection_manager(db_path)` | Baza ulanishini ochadi, tranzaksiyani yakunlaydi va ulanishni yopadi. | `with` ichida ishlatiladigan ulanish. |
 | `initialize_database(db_path)` | Jadvallar va indeksni ular yo'q bo'lsa yaratadi. | Hech narsa qaytarmaydi. |
 | `get_daily_plan(plan_date, db_path)` | Sana bo'yicha tasdiqlangan kunlik rejani oladi. | Reja lug'ati yoki `None`. |
+| `get_weekly_review_data(end_date, days, db_path)` | Toshkent sanalari bo'yicha bajarilgan va kutilayotgan vazifalar, rejalar, qaydlar hamda progressni yig'adi. | Faktlar lug'ati. |
+| `get_weekly_review(week_start, week_end, db_path)` | Sana oralig'i uchun haftalik tahlilni oladi. | Tahlil lug'ati yoki `None`. |
+| `save_weekly_review_draft(week_start, week_end, answers, ai_summary, db_path)` | Tahlilni tasdiqlanmagan qoralama sifatida saqlaydi yoki yangilaydi. | Qoralama lug'ati. |
+| `confirm_weekly_review(review_id, db_path)` | Qoralamani tasdiqlangan holatga o'tkazadi. | Yangilangan tahlil lug'ati yoki `None`. |
+| `delete_weekly_review_draft(review_id, db_path)` | Faqat tasdiqlanmagan tahlil qoralamasini o'chiradi. | O'chirilgan bo'lsa `True`. |
+| `get_daily_note(note_date, db_path)` | Sana bo'yicha kun yakuni qaydini oladi. | Qayd lug'ati yoki `None`. |
+| `get_daily_notes(start_date, end_date, db_path)` | Sana oralig'idagi qaydlarni oladi; haftalik tahlil uchun ishlatiladi. | Sana tartibidagi qaydlar ro'yxati. |
+| `save_daily_note(content, note_date, db_path)` | Kunlik qaydni saqlaydi yoki shu sana uchun yangilaydi. | Saqlangan qayd lug'ati. |
 | `save_daily_plan(content, model, plan_date, db_path)` | Foydalanuvchi tasdiqlagan rejani saqlaydi yoki shu sana rejasini yangilaydi. | Saqlangan reja lug'ati. |
 | `add_task(title, domain, priority, deadline, db_path)` | Takrorlanmagan vazifani qo'shadi. | Yangi vazifa maydonlari lug'ati. |
 | `get_tasks(status, db_path)` | Barcha vazifalarni yoki berilgan holatdagilarni oladi. | Vazifalar lug'atlari ro'yxati. |
@@ -118,6 +126,10 @@ CREATE TABLE IF NOT EXISTS daily_notes (
 | `created_at` | `TEXT NOT NULL` | Qayd ilk yaratilgan UTC vaqt. Qayd tahrirlanganda o'zgarmaydi. |
 | `updated_at` | `TEXT NOT NULL` | Qayd oxirgi marta tahrirlangan UTC vaqt. Ilova har yangilashda bu maydonni o'zgartiradi. |
 
+### Kunlik qaydlar bilan ishlash
+
+`/note` buyrug'i kun xulosasi, to'siqlar, g'oyalar va bajarilmagan vazifalar sabablarini `daily_notes` jadvaliga yozadi. Har bir sana uchun bitta qayd saqlanadi; shu sana qayta yuborilsa, mavjud qayd yangilanadi. Qaydlar shaxsiy bo'lgani uchun buyruq faqat bot egasining shaxsiy Telegram chatida ishlaydi. `get_daily_notes(start_date, end_date)` haftalik tahlil uchun qaydlarni sana oralig'ida beradi.
+
 ## `daily_plans` jadvali
 
 Har bir mahalliy sana uchun bitta joriy kunlik reja saqlanadi. Shu kun uchun reja qayta tuzilsa, mavjud qatorning matni va model nomi yangilanadi; yaratilgan vaqt saqlanib qoladi.
@@ -144,6 +156,41 @@ CREATE TABLE IF NOT EXISTS daily_plans (
 | `model` | `TEXT`, bo'sh bo'lishi mumkin | Reja AI bilan tuzilgan bo'lsa ishlatilgan model nomi. Qo'lda yozilgan rejada `NULL`. |
 | `created_at` | `TEXT NOT NULL` | Reja ilk yaratilgan UTC vaqt. Qayta tuzilganda o'zgarmaydi. |
 | `updated_at` | `TEXT NOT NULL` | Reja oxirgi marta yangilangan UTC vaqt. Ilova har yangilashda bu maydonni o'zgartiradi. |
+
+## `weekly_reviews` jadvali
+
+Haftalik tahlil besh javob va sun'iy intellekt xulosasini avval `draft` holatida saqlaydi. Foydalanuvchi Telegramdagi tasdiqlash tugmasini bosgandagina holat `confirmed` bo'ladi. Har bir sana oralig'i uchun bitta tahlil saqlanadi; mavjud qoralama qayta yozilishi mumkin, tasdiqlangan tahlil esa yangilanmaydi.
+
+```sql
+CREATE TABLE IF NOT EXISTS weekly_reviews (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    week_start TEXT NOT NULL
+        CHECK (week_start GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+    week_end TEXT NOT NULL
+        CHECK (week_end GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+    answers_json TEXT NOT NULL,
+    ai_summary TEXT NOT NULL CHECK (length(trim(ai_summary)) > 0),
+    status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'confirmed')),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    CHECK (week_start <= week_end),
+    UNIQUE (week_start, week_end)
+);
+```
+
+| Ustun | Turi va qoida | Vazifasi |
+| --- | --- | --- |
+| `id` | `INTEGER PRIMARY KEY AUTOINCREMENT` | Haftalik tahlilning o'zgarmas raqami. |
+| `week_start`, `week_end` | `TEXT NOT NULL`, `YYYY-MM-DD` | Toshkent sanasidagi tahlil davrining boshi va oxiri. Sana jufti yagona. |
+| `answers_json` | `TEXT NOT NULL` | Besh savolga berilgan javoblar JSON shaklida. |
+| `ai_summary` | `TEXT NOT NULL` | Faktlar, javoblar va kelasi hafta takliflarini ajratgan tahlil matni. |
+| `status` | `TEXT`, `draft` yoki `confirmed` | Tahlil tasdiqlanishidan oldingi yoki keyingi holati. |
+| `created_at` | `TEXT NOT NULL` | Tahlil ilk yozilgan UTC vaqt. |
+| `updated_at` | `TEXT NOT NULL` | Tahlil oxirgi yangilangan UTC vaqt. |
+
+`get_weekly_review_data(end_date, days)` Toshkent mahalliy sanalari bo'yicha davrni hisoblaydi. Bajarilgan vazifalarni `completed_at` vaqtini Toshkent vaqtiga o'tkazib tanlaydi; bajarilmagan vazifalar joriy `pending` holatidan olinadi. Kunlik rejalar va qaydlar sana oralig'i bilan olinadi, progress esa barcha vazifalardan qayta hisoblanadi. O'qish amallari bitta tranzaksiyada bajariladi.
+
+`/review` buyrug'i faqat bot egasining shaxsiy chatida ishlaydi. Javoblar va AI natijasi tasdiqlash tugmasi bosilguncha `draft` bo'ladi. Qayta yozish qoralamani yangilaydi; bekor qilish faqat qoralamani o'chiradi. Vazifalar jadvaliga ta'sir qilmaydi.
 
 ## `migration_log` texnik jadvali
 
@@ -210,6 +257,7 @@ Bu xarita `data/tasks.json` dan SQLite ga bajarilgan ko'chirishda qo'llanilgan q
 ## Hozirgi qarorlar
 
 - `daily_notes` va `daily_plans` da sanaga `UNIQUE` qo'yiladi: bir sanada bitta joriy qayd va bitta joriy reja bo'ladi.
+- `weekly_reviews` sana oralig'iga `UNIQUE` qo'yadi; faqat `draft` tahlil qayta yoziladi yoki bekor qilinadi, `confirmed` tahlil o'zgarmaydi.
 - AI reja taklifi tasdiqlanguncha vaqtincha bot xotirasida turadi; faqat tasdiqlash amali `daily_plans` jadvaliga yozadi.
 - Reja sanasi Toshkent mahalliy sanasi bo'ladi. Shu sana uchun tasdiqlangan yangi reja eski yozuvni yangilaydi.
 - Rejalarning eski nusxalari bu sxemada alohida saqlanmaydi. Rejalar tarixi kerak bo'lsa, keyingi versiyada `daily_plan_history` jadvalini qo'shish masalasi ko'rib chiqiladi.

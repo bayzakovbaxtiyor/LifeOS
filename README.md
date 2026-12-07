@@ -13,11 +13,32 @@ LifeOS kunlik vazifalarni Telegram bot va terminal orqali boshqaradi. Sun'iy int
 - Bazaning bandligi yoki fayl manzili xatosida tushunarli xabar berish.
 - `/plan` orqali muddat, ustuvorlik va bo'sh vaqtga qarab Top-3 reja taklifi olish.
 - Rejani tasdiqlash yoki boshqa variant so'rash; tasdiqlanmagan taklif bazaga yozilmaydi.
+- `/progress` orqali bazadagi bajarilgan va jami vazifalardan hisoblangan haqiqiy progressni ko'rish.
+- `/note` orqali kun yakuni qaydini, to'siqlarni, g'oyalarni va bajarilmagan vazifalar sabablarini saqlash.
+- `/review` orqali oxirgi 7 kunni besh savol asosida ko'rib chiqish, AI xulosasini tekshirish va tasdiqlash.
 - `/reminder on` va `/reminder off` orqali faqat bot egasiga tonggi eslatmani boshqarish.
+
+## Telegram buyruqlari
+
+`/start` va `/help` amallarni uch guruhga ajratib ko'rsatadi. Telegram oynasidagi `/` menyusi bot ishga tushganda yangilanadi. Menyuni yangilash muvaffaqiyatsiz bo'lsa ham bot ishlashda davom etadi; buyruqlarni matn bilan yuborish mumkin.
+
+1. **Vazifalar:** `/tasks`, `/add`, `/done`, `/edit`, `/del`, `/progress`.
+2. **Kunlik reja va eslatma:** `/plan`, `/today`, `/reminder`. `/today` faqat tasdiqlangan bugungi rejani ko'rsatadi.
+3. **Kun yakuni va haftalik tahlil:** `/note`, `/review`, `/cancel`. `/note` va `/review` faqat egasining shaxsiy chatida ishlaydi. `/cancel` davom etayotgan savol-javobni yoki haftalik tahlil qoralamasini bekor qiladi.
+
+Bot shaxsiy chatda topik raqamlaridan foydalanmaydi; `message_thread_id` faqat forum guruhlarida kerak bo'ladi. Alohida forum guruhi ochilgandagina vazifa yoki loyihalar bo'yicha topiklar ulanishi mumkin.
+
+`/plan` va `/review` uchun har bir foydalanuvchiga kamida 20 soniyalik kutish bor. Bir vaqtda bitta Gemini so'rovi ishlaydi. Kutish xabarida ko'rsatilgan soniya tugagach buyruqni qayta yuboring. Haftalik javoblar xotirada saqlanadi; AI so'rovi xato bersa, `/review` bilan shu javoblar asosida qayta urinib ko'ring.
+
+## Ishga tushirish sozlamalari
+
+Bot ishga tushganda `.env` faylida `TELEGRAM_BOT_TOKEN` va `LLM_API_KEY` qiymatlari bo'lishi shart. `BOT_ACCESS_MODE=owner` bo'lsa, musbat son ko'rinishidagi `ALLOWED_USER_ID` ham shart. `BOT_ACCESS_MODE=public` bo'lsa bot buyruqlari hamma uchun ochiq; tonggi eslatma baribir egasining `ALLOWED_USER_ID` raqamidan foydalanadi. `daily_reminder.py` Gemini chaqirmagani uchun unga `LLM_API_KEY` kerak emas.
+
+Ishga tushirish xabarida kalit yoki token qiymati ko'rsatilmaydi. Jurnallarga ham maxfiy qiymatlar, foydalanuvchining javoblari yoki kunlik qaydlari yozilmaydi. Sozlamani o'zgartirgandan keyin botni qayta ishga tushiring.
 
 ## Ommaviy sinov tartibi
 
-Bot `BOT_ACCESS_MODE=public` bo'lsa, barcha Telegram foydalanuvchilari undan foydalana oladi. Vazifalar ro'yxati umumiy: har kim boshqalarning qo'shgan, tahrirlagan yoki o'chirgan vazifalarini ko'rishi mumkin. `/plan` bot egasining Gemini API kvotasidan foydalanadi. Sinov vaqtida maxfiy ma'lumot kiritmang.
+Bot `BOT_ACCESS_MODE=public` bo'lsa, barcha Telegram foydalanuvchilari undan foydalana oladi. Vazifalar ro'yxati umumiy: har kim boshqalarning qo'shgan, tahrirlagan yoki o'chirgan vazifalarini ko'rishi mumkin. `/plan` bot egasining Gemini API kvotasidan foydalanadi. Sinov vaqtida maxfiy ma'lumot kiritmang. `/note` faqat bot egasining shaxsiy chatida ishlaydi; qaydlar umumiy sinov foydalanuvchilariga ko'rsatilmaydi.
 
 ## O'rnatish va ishga tushirish
 
@@ -51,7 +72,7 @@ python task_manager.py
 
 ## Ma'lumotlar bazasi
 
-`database.py` ulanish menejeri va vazifa qo'shish, o'qish, bajarildi deb belgilash, tahrirlash hamda o'chirish amallarini taqdim etadi. Har bir amal tranzaksiya ichida bajariladi. SQLite so'rovlarida qiymatlar parametrlar orqali uzatiladi.
+`database.py` ulanish menejeri, vazifa amallari va kunlik qaydlarni saqlash hamda o'qish funksiyalarini taqdim etadi. Har bir amal tranzaksiya ichida bajariladi. SQLite so'rovlarida qiymatlar parametrlar orqali uzatiladi.
 
 Eski `data/tasks.json` migratsiya manbasi sifatida saqlanadi. Ilovaning kundalik vazifa amallari JSON faylini o'zgartirmaydi; ular SQLite bazasiga yoziladi.
 
@@ -70,6 +91,20 @@ Ustuvorlik 1 eng yuqori, 2 o'rtacha, 3 pastroq. Muddat yo'q bo'lsa oxirgi maydon
 `/plan` kunlik bo'sh vaqt sozlamasini ishlatadi. Masalan, `/plan 180` shu taklif uchun 180 daqiqalik byudjet beradi. AI muddat yaqinligini hisobga oladi, bir xil muddat guruhida ustuvorlikni solishtiradi va rejalashtirilgan vaqt yig'indisini byudjetdan oshirmaydi.
 
 AI javobi avval taklif sifatida yuboriladi. `Tasdiqlash` bosilmaguncha `daily_plans` jadvali o'zgarmaydi; `Qayta tuzish` boshqa variant beradi, u saqlanmaydi. Tasdiqlanganda bugungi reja SQLite bazasiga yoziladi; o'sha sanada avvalgi reja bo'lsa yangilanadi. Ommaviy sinovda bu jadvaldagi reja barcha foydalanuvchilar uchun umumiy.
+
+## Haftalik tahlil
+
+Bot egasi shaxsiy Telegram chatida `/review` yuborib, oxirgi 7 kun bo'yicha bajarilgan vazifalar, hozir bajarilmagan vazifalar, tasdiqlangan rejalar va kun yakuni qaydlari sonini ko'radi. So'ng quyidagi besh savolga ketma-ket javob beradi:
+
+1. Bu hafta qaysi 3 ta muhim natijaga erishdingiz?
+2. Nimalar bajarilmay qoldi va asosiy sababi nima?
+3. Vaqt va e'tiboringiz ko'proq qayerga ketdi, qaysi yo'nalishda o'sdingiz?
+4. Nimani davom ettirish, to'xtatish yoki o'zgartirish kerak?
+5. Kelasi haftadagi eng muhim 3 ta maqsadingiz nima?
+
+Suhbat paytida `/cancel` bilan javoblarni bekor qilish mumkin.
+
+AI xulosasida bazadagi faktlar, foydalanuvchi javoblari va kelasi hafta takliflari alohida beriladi. Natija avval qoralama sifatida saqlanadi. `Tahlilni tasdiqlash` tugmasi bosilsa yakuniy holatga o'tadi; `Qayta yozish` qoralamani yangilaydi, `Bekor qilish` qoralamani o'chiradi. Tasdiqlashgacha vazifalar o'zgarmaydi. Tahlil qoralamasi `weekly_reviews` jadvalida saqlanadi.
 
 ## Tonggi eslatmalar
 
@@ -102,3 +137,20 @@ python backup_database.py --restore data/backups/lifeos_YYYY-MM-DD.db --to data/
 ```
 
 Tiklash buyrug'i asosiy `data/lifeos.db` faylini bevosita almashtirishga ruxsat bermaydi. Tiklangan nusxani tekshirib bo'lgach, sinov faylini qo'lda olib tashlash mumkin. Asosiy bazani tiklash zarur bo'lsa, avval xizmatni to'xtatib, sinov nusxasini tekshiring va keyin alohida qo'lda ko'chiring.
+
+
+## 5-hafta yo'nalishi
+
+Tanlangan ustuvor yo'nalish: universitet dars jadvali va HEMIS kuzatuvi. Avval darslarni LifeOS ga qo'lda yoki foydalanuvchi taqdim etgan jadval faylidan kiritish, so'ng `/today` va eslatmalar bilan birlashtirish rejalashtiriladi. HEMIS ma'lumotini ulash faqat o'qish uchun va rasmiy ruxsat etilgan usul bo'lsa qo'shiladi; parol yoki sessiya kaliti bazada saqlanmaydi.
+
+HEMIS rasmiy sayti talabalar uchun dars jadvali va tegishli o'quv ma'lumotlarini ko'rsatadi. Talaba kirish portali sifatida [my.hemis.uz](https://my.hemis.uz/) tekshirildi. `my.hemis.com` manzili audit vaqtida ochilmadi.
+
+## Muammolarni bartaraf etish
+
+- `TELEGRAM_BOT_TOKEN` sozlanmagan bo'lsa, `.env` fayliga BotFather bergan tokenni kiriting va botni qayta ishga tushiring. Tokenni suhbatga yoki jurnalga ko'chirmang.
+- `LLM_API_KEY` topilmasa, Gemini kalitini `.env` fayliga kiriting. Kalit xatosi haqida xabar qiymatning o'zini ko'rsatmaydi.
+- `owner` rejimida `ALLOWED_USER_ID` bo'sh yoki noto'g'ri bo'lsa, egasining musbat Telegram ID raqamini kiriting. `public` rejimida bot buyruqlari ochiq bo'lsa ham `/reminder` faqat ID si sozlangan egaga ishlaydi.
+- `/plan` yoki `/review` kutish vaqtini aytsa, xabardagi soniya tugashini kuting. Parallel Gemini so'rovi ishlayotgan bo'lsa, u tugagach qayta urinib ko'ring.
+- Telegram `/` menyusi ko'rinmasa, botni qayta ishga tushiring. Menyu yangilanish xatosi botning qolgan buyruqlarini to'xtatmaydi.
+- Kunlik eslatma sozlamasi xato bo'lsa, `TELEGRAM_BOT_TOKEN`, `ALLOWED_USER_ID`, `REMINDER_TIME` va `TIMEZONE` qiymatlarini tekshiring.
+- Xatoni yuborishda `.env` faylini, API kalitini, tokenni yoki shaxsiy qayd matnini ulashmang.

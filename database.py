@@ -98,6 +98,24 @@ SXEMA_SOZLAMALARI = (
     )
     """,
     """
+    CREATE TABLE IF NOT EXISTS weekly_reviews (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        week_start TEXT NOT NULL
+            CHECK (week_start GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+        week_end TEXT NOT NULL
+            CHECK (week_end GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+        answers_json TEXT NOT NULL,
+        ai_summary TEXT NOT NULL CHECK (length(trim(ai_summary)) > 0),
+        status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'confirmed')),
+        created_at TEXT NOT NULL DEFAULT
+            (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+        updated_at TEXT NOT NULL DEFAULT
+            (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+        CHECK (week_start <= week_end),
+        UNIQUE (week_start, week_end)
+    )
+    """,
+    """
     CREATE TABLE IF NOT EXISTS reminder_settings (
         user_id INTEGER PRIMARY KEY CHECK (user_id > 0),
         enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
@@ -408,6 +426,266 @@ def delete_task(task_id, db_path=DB_PATH):
 def _bugungi_sana_toshkent():
     toshkent_vaqti = timezone(timedelta(hours=5))
     return datetime.now(timezone.utc).astimezone(toshkent_vaqti).date().isoformat()
+
+
+def get_daily_note(note_date=None, db_path=DB_PATH):
+    """Berilgan Toshkent sanasidagi kun yakuni qaydini oladi."""
+    note_date = _sanani_tekshirish(note_date or _bugungi_sana_toshkent(), "Qayd sanasi")
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM daily_notes WHERE note_date = ?",
+            (note_date,),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+
+def get_daily_notes(start_date=None, end_date=None, db_path=DB_PATH):
+    """Haftalik yoki berilgan sana oralig'idagi kunlik qaydlarni oladi."""
+    start_date = _sanani_tekshirish(start_date, "Boshlanish sanasi")
+    end_date = _sanani_tekshirish(end_date, "Tugash sanasi")
+    if start_date and end_date and start_date > end_date:
+        raise ValueError("Boshlanish sanasi tugash sanasidan keyin bo'lmasligi kerak.")
+
+    shartlar = []
+    qiymatlar = []
+    if start_date:
+        shartlar.append("note_date >= ?")
+        qiymatlar.append(start_date)
+    if end_date:
+        shartlar.append("note_date <= ?")
+        qiymatlar.append(end_date)
+    sql = "SELECT * FROM daily_notes"
+    if shartlar:
+        sql += " WHERE " + " AND ".join(shartlar)
+    sql += " ORDER BY note_date"
+
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        return [dict(row) for row in conn.execute(sql, tuple(qiymatlar)).fetchall()]
+
+
+def save_daily_note(content, note_date=None, db_path=DB_PATH):
+    """Kun yakuni qaydini saqlaydi yoki shu sanada mavjud qaydni yangilaydi."""
+    content = _matnni_tekshirish(content, "Kun yakuni qaydi")
+    note_date = _sanani_tekshirish(note_date or _bugungi_sana_toshkent(), "Qayd sanasi")
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            INSERT INTO daily_notes (note_date, content)
+            VALUES (?, ?)
+            ON CONFLICT(note_date) DO UPDATE SET
+                content = excluded.content,
+                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            """,
+            (note_date, content),
+        )
+        row = conn.execute(
+            "SELECT * FROM daily_notes WHERE note_date = ?",
+            (note_date,),
+        ).fetchone()
+        return dict(row)
+
+
+
+def _hafta_sanasini_tekshirish(sana, nom):
+    sana = _sanani_tekshirish(sana, nom)
+    if sana is None:
+        raise ValueError(f"{nom} bo'sh bo'lmasligi kerak.")
+    return sana
+
+
+def _haftalik_oraliqni_tekshirish(week_start, week_end):
+    week_start = _hafta_sanasini_tekshirish(week_start, "Hafta boshlanish sanasi")
+    week_end = _hafta_sanasini_tekshirish(week_end, "Hafta tugash sanasi")
+    if week_start > week_end:
+        raise ValueError("Hafta boshlanish sanasi tugash sanasidan keyin bo'lmasligi kerak.")
+    return week_start, week_end
+
+
+def get_weekly_review_data(end_date=None, days=7, db_path=DB_PATH):
+    """Toshkent sanalari bo'yicha haftalik vazifa, reja, qayd va progress faktlarini yig'adi."""
+    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 366:
+        raise ValueError("Haftalik tahlil kunlari 1 dan 366 gacha butun son bo'lishi kerak.")
+    week_end = _hafta_sanasini_tekshirish(
+        end_date or _bugungi_sana_toshkent(), "Hafta tugash sanasi"
+    )
+    week_start = (date.fromisoformat(week_end) - timedelta(days=days - 1)).isoformat()
+    mahalliy_hudud = timezone(timedelta(hours=5))
+
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        conn.execute("BEGIN")
+        bajarilgan_qatorlar = conn.execute(
+            "SELECT * FROM tasks WHERE status = 'done' AND completed_at IS NOT NULL"
+        ).fetchall()
+        bajarilganlar = []
+        sana_noto_gri_son = 0
+        for qator in bajarilgan_qatorlar:
+            vazifa = dict(qator)
+            try:
+                tugagan_vaqt = datetime.fromisoformat(
+                    vazifa["completed_at"].replace("Z", "+00:00")
+                )
+                if tugagan_vaqt.tzinfo is None:
+                    tugagan_vaqt = tugagan_vaqt.replace(tzinfo=timezone.utc)
+                tugagan_sana = tugagan_vaqt.astimezone(mahalliy_hudud).date().isoformat()
+            except (AttributeError, TypeError, ValueError):
+                sana_noto_gri_son += 1
+                continue
+            if week_start <= tugagan_sana <= week_end:
+                vazifa["completed_local_date"] = tugagan_sana
+                bajarilganlar.append(vazifa)
+
+        bajarilganlar.sort(key=lambda vazifa: (vazifa["completed_local_date"], vazifa["id"]))
+        bajarilmaganlar = [
+            dict(qator)
+            for qator in conn.execute(
+                "SELECT * FROM tasks WHERE status = 'pending' ORDER BY id"
+            ).fetchall()
+        ]
+        rejalar = [
+            dict(qator)
+            for qator in conn.execute(
+                "SELECT * FROM daily_plans WHERE plan_date BETWEEN ? AND ? ORDER BY plan_date",
+                (week_start, week_end),
+            ).fetchall()
+        ]
+        qaydlar = [
+            dict(qator)
+            for qator in conn.execute(
+                "SELECT * FROM daily_notes WHERE note_date BETWEEN ? AND ? ORDER BY note_date",
+                (week_start, week_end),
+            ).fetchall()
+        ]
+        progress_qatori = conn.execute(
+            """
+            SELECT count(*) AS total,
+                coalesce(sum(CASE WHEN status = 'done' THEN 1 ELSE 0 END), 0) AS done
+            FROM tasks
+            """
+        ).fetchone()
+
+    jami = int(progress_qatori["total"])
+    bajarilgan_jami = int(progress_qatori["done"])
+    progress = {
+        "total": jami,
+        "done": bajarilgan_jami,
+        "pending": jami - bajarilgan_jami,
+        "percent": round(bajarilgan_jami / jami * 100, 1) if jami else 0.0,
+    }
+    return {
+        "week_start": week_start,
+        "week_end": week_end,
+        "days": days,
+        "completed_tasks": bajarilganlar,
+        "completed_count": len(bajarilganlar),
+        "pending_tasks": bajarilmaganlar,
+        "pending_count": len(bajarilmaganlar),
+        "daily_plans": rejalar,
+        "daily_plans_count": len(rejalar),
+        "daily_notes": qaydlar,
+        "daily_notes_count": len(qaydlar),
+        "progress": progress,
+        "invalid_completion_dates_count": sana_noto_gri_son,
+    }
+
+
+def _haftalik_javoblarni_tekshirish(answers):
+    if not isinstance(answers, dict) or set(answers) != {"1", "2", "3", "4", "5"}:
+        raise ValueError("Haftalik tahlil uchun besh savolning javobi kerak.")
+    tekshirilgan = {}
+    for raqam in ("1", "2", "3", "4", "5"):
+        javob = answers[raqam]
+        if not isinstance(javob, str) or not javob.strip() or len(javob.strip()) > 2000:
+            raise ValueError(f"{raqam}-savol javobi bo'sh yoki juda uzun.")
+        tekshirilgan[raqam] = javob.strip()
+    return tekshirilgan
+
+
+
+def get_weekly_review(week_start, week_end, db_path=DB_PATH):
+    """Aniq sana oralig'i uchun saqlangan haftalik tahlilni oladi."""
+    week_start, week_end = _haftalik_oraliqni_tekshirish(week_start, week_end)
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM weekly_reviews WHERE week_start = ? AND week_end = ?",
+            (week_start, week_end),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+
+def save_weekly_review_draft(week_start, week_end, answers, ai_summary, db_path=DB_PATH):
+    """Haftalik tahlilni tasdiqlanmagan qoralama sifatida saqlaydi yoki yangilaydi."""
+    week_start, week_end = _haftalik_oraliqni_tekshirish(week_start, week_end)
+    answers = _haftalik_javoblarni_tekshirish(answers)
+    ai_summary = _matnni_tekshirish(ai_summary, "Haftalik tahlil")
+    answers_json = json.dumps(answers, ensure_ascii=False, separators=(",", ":"))
+
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        avvalgi = conn.execute(
+            "SELECT id, status FROM weekly_reviews WHERE week_start = ? AND week_end = ?",
+            (week_start, week_end),
+        ).fetchone()
+        if avvalgi and avvalgi["status"] == "confirmed":
+            raise DatabaseConstraintError(
+                "Bu hafta uchun haftalik tahlil avval tasdiqlangan. Uni qayta yozib bo'lmaydi."
+            )
+        conn.execute(
+            """
+            INSERT INTO weekly_reviews (week_start, week_end, answers_json, ai_summary, status)
+            VALUES (?, ?, ?, ?, 'draft')
+            ON CONFLICT(week_start, week_end) DO UPDATE SET
+                answers_json = excluded.answers_json,
+                ai_summary = excluded.ai_summary,
+                status = 'draft',
+                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            """,
+            (week_start, week_end, answers_json, ai_summary),
+        )
+        row = conn.execute(
+            "SELECT * FROM weekly_reviews WHERE week_start = ? AND week_end = ?",
+            (week_start, week_end),
+        ).fetchone()
+        return dict(row)
+
+
+def confirm_weekly_review(review_id, db_path=DB_PATH):
+    """Tasdiqlanmagan haftalik tahlilni yakuniy deb belgilaydi."""
+    if isinstance(review_id, bool) or not isinstance(review_id, int) or review_id < 1:
+        raise ValueError("Haftalik tahlil ID raqami musbat butun son bo'lishi kerak.")
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            UPDATE weekly_reviews
+            SET status = 'confirmed', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            WHERE id = ? AND status = 'draft'
+            """,
+            (review_id,),
+        )
+        row = conn.execute("SELECT * FROM weekly_reviews WHERE id = ?", (review_id,)).fetchone()
+        return dict(row) if row is not None else None
+
+
+def delete_weekly_review_draft(review_id, db_path=DB_PATH):
+    """Faqat tasdiqlanmagan haftalik tahlil qoralamasini o'chiradi."""
+    if isinstance(review_id, bool) or not isinstance(review_id, int) or review_id < 1:
+        raise ValueError("Haftalik tahlil ID raqami musbat butun son bo'lishi kerak.")
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        cursor = conn.execute(
+            "DELETE FROM weekly_reviews WHERE id = ? AND status = 'draft'",
+            (review_id,),
+        )
+        return cursor.rowcount == 1
 
 
 def get_daily_plan(plan_date=None, db_path=DB_PATH):

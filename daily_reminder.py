@@ -100,4 +100,12 @@ def eslatmani_yuborish(now=None, bot_client=None, db_path=database.DB_PATH):
 
 
 if __name__ == "__main__":
-    print(eslatmani_yuborish())
+    try:
+        print(eslatmani_yuborish())
+    except ReminderConfigurationError as xato:
+        print(f"Eslatma sozlamasi xato: {xato}")
+        raise SystemExit(1) from None
+    except database.DatabaseError as xato:
+        logger.error("Eslatma bazasi ishga tayyor emas: xato_turi=%s", type(xato).__name__)
+        print("Eslatma yuborilmadi. Ma'lumotlar bazasi sozlamasini tekshiring.")
+        raise SystemExit(1) from None

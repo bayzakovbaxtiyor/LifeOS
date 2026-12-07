@@ -15,11 +15,14 @@ def main():
     with JURNAL_YOLI.open("a", encoding="utf-8") as jurnal:
         jurnal.write(f"\nBoshlanish vaqti: {datetime.now().isoformat(timespec='seconds')}\n")
         try:
-            from daily_reminder import eslatmani_yuborish
+            from daily_reminder import ReminderConfigurationError, eslatmani_yuborish
 
             natija = eslatmani_yuborish()
             jurnal.write(f"Natija: {natija}\n")
             return 1 if natija == "yuborilmadi" else 0
+        except ReminderConfigurationError as xato:
+            jurnal.write(f"Eslatma sozlamasi xato: {xato}\n")
+            return 1
         except Exception as xato:
             jurnal.write(f"Eslatma ishga tushmadi: xato_turi={type(xato).__name__}\n")
             return 1

@@ -3,7 +3,6 @@ import json
 profil = {
     "ism": "Baxtiyor",
     "maqsad": "AI Agent",
-    "progress": "12/21",
 }
 
 with open("profil.json", "w", encoding="utf-8") as fayl:
