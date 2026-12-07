@@ -4,7 +4,7 @@ import json
 import os
 import sqlite3
 from contextlib import contextmanager
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 _SOZLANGAN_BAZA_YOLI = os.getenv("LIFEOS_DB_PATH", "").strip()
@@ -95,6 +95,27 @@ SXEMA_SOZLAMALARI = (
             (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
         updated_at TEXT NOT NULL DEFAULT
             (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS reminder_settings (
+        user_id INTEGER PRIMARY KEY CHECK (user_id > 0),
+        enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+        updated_at TEXT NOT NULL DEFAULT
+            (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS reminder_log (
+        user_id INTEGER NOT NULL CHECK (user_id > 0),
+        reminder_date TEXT NOT NULL
+            CHECK (reminder_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+        status TEXT NOT NULL CHECK (status IN ('sending', 'sent', 'failed')),
+        attempted_at TEXT NOT NULL DEFAULT
+            (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+        finished_at TEXT,
+        error_type TEXT,
+        PRIMARY KEY (user_id, reminder_date)
     )
     """,
     """
@@ -253,6 +274,31 @@ def get_tasks(status=None, db_path=DB_PATH):
         return [dict(row) for row in conn.execute(sql, qiymatlar).fetchall()]
 
 
+def get_task_progress(db_path=DB_PATH):
+    """Vazifalarning umumiy, bajarilgan va bajarilmagan sonini qaytaradi."""
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT
+                count(*) AS total,
+                coalesce(sum(CASE WHEN status = 'done' THEN 1 ELSE 0 END), 0) AS done
+            FROM tasks
+            """
+        ).fetchone()
+
+    total = int(row["total"])
+    done = int(row["done"])
+    pending = total - done
+    percent = round(done / total * 100, 1) if total else 0.0
+    return {
+        "total": total,
+        "done": done,
+        "pending": pending,
+        "percent": percent,
+    }
+
+
 def get_task(task_id, db_path=DB_PATH):
     initialize_database(db_path)
     with connection_manager(db_path) as conn:
@@ -357,6 +403,152 @@ def delete_task(task_id, db_path=DB_PATH):
             return None
         conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
         return dict(row)
+
+
+def _bugungi_sana_toshkent():
+    toshkent_vaqti = timezone(timedelta(hours=5))
+    return datetime.now(timezone.utc).astimezone(toshkent_vaqti).date().isoformat()
+
+
+def get_daily_plan(plan_date=None, db_path=DB_PATH):
+    """Berilgan Toshkent sanasidagi tasdiqlangan kunlik rejani oladi."""
+    plan_date = _sanani_tekshirish(plan_date or _bugungi_sana_toshkent(), "Reja sanasi")
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM daily_plans WHERE plan_date = ?",
+            (plan_date,),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+
+def save_daily_plan(content, model=None, plan_date=None, db_path=DB_PATH):
+    """Foydalanuvchi tasdiqlagan rejani kunlik reja sifatida saqlaydi."""
+    content = _matnni_tekshirish(content, "Kunlik reja")
+    if model is not None:
+        model = _matnni_tekshirish(model, "Model nomi")
+    plan_date = _sanani_tekshirish(plan_date or _bugungi_sana_toshkent(), "Reja sanasi")
+
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            INSERT INTO daily_plans (plan_date, content, model)
+            VALUES (?, ?, ?)
+            ON CONFLICT(plan_date) DO UPDATE SET
+                content = excluded.content,
+                model = excluded.model,
+                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            """,
+            (plan_date, content, model),
+        )
+        row = conn.execute(
+            "SELECT * FROM daily_plans WHERE plan_date = ?",
+            (plan_date,),
+        ).fetchone()
+        return dict(row)
+
+
+def _telegram_user_idni_tekshirish(user_id):
+    if isinstance(user_id, bool) or not isinstance(user_id, int) or user_id < 1:
+        raise ValueError("Telegram foydalanuvchi ID raqami musbat butun son bo'lishi kerak.")
+    return user_id
+
+
+def set_reminder_enabled(user_id, enabled, db_path=DB_PATH):
+    """Egasining eslatma sozlamasini saqlaydi."""
+    user_id = _telegram_user_idni_tekshirish(user_id)
+    if not isinstance(enabled, bool):
+        raise ValueError("Eslatma holati yoqilgan yoki o'chirilgan bo'lishi kerak.")
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO reminder_settings (user_id, enabled)
+            VALUES (?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                enabled = excluded.enabled,
+                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            """,
+            (user_id, int(enabled)),
+        )
+        row = conn.execute(
+            "SELECT user_id, enabled, updated_at FROM reminder_settings WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+        return dict(row)
+
+
+def is_reminder_enabled(user_id, db_path=DB_PATH):
+    user_id = _telegram_user_idni_tekshirish(user_id)
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        row = conn.execute(
+            "SELECT enabled FROM reminder_settings WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+        return bool(row["enabled"]) if row is not None else False
+
+
+def reserve_daily_reminder(user_id, reminder_date, db_path=DB_PATH):
+    """Bir foydalanuvchi va sana uchun yuborish urinishini atomar belgilaydi."""
+    user_id = _telegram_user_idni_tekshirish(user_id)
+    reminder_date = _sanani_tekshirish(reminder_date, "Eslatma sanasi")
+    if reminder_date is None:
+        raise ValueError("Eslatma sanasi bo'sh bo'lmasligi kerak.")
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        cursor = conn.execute(
+            """
+            INSERT INTO reminder_log (user_id, reminder_date, status)
+            VALUES (?, ?, 'sending')
+            ON CONFLICT(user_id, reminder_date) DO NOTHING
+            """,
+            (user_id, reminder_date),
+        )
+        return cursor.rowcount == 1
+
+
+def finish_daily_reminder(user_id, reminder_date, status, error_type=None, db_path=DB_PATH):
+    """Yuborish urinishini yakunlaydi; xato matnini yoki tokenni saqlamaydi."""
+    user_id = _telegram_user_idni_tekshirish(user_id)
+    reminder_date = _sanani_tekshirish(reminder_date, "Eslatma sanasi")
+    if reminder_date is None:
+        raise ValueError("Eslatma sanasi bo'sh bo'lmasligi kerak.")
+    if status not in ("sent", "failed"):
+        raise ValueError("Eslatma yakuniy holati sent yoki failed bo'lishi kerak.")
+    if error_type is not None:
+        if not isinstance(error_type, str) or not error_type.isascii() or not error_type.replace("_", "").isalnum():
+            error_type = "Noma'lumXato"
+        error_type = error_type[:80]
+
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        cursor = conn.execute(
+            """
+            UPDATE reminder_log
+            SET status = ?, finished_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+                error_type = ?
+            WHERE user_id = ? AND reminder_date = ? AND status = 'sending'
+            """,
+            (status, error_type, user_id, reminder_date),
+        )
+        return cursor.rowcount == 1
+
+
+def get_daily_reminder_log(user_id, reminder_date, db_path=DB_PATH):
+    user_id = _telegram_user_idni_tekshirish(user_id)
+    reminder_date = _sanani_tekshirish(reminder_date, "Eslatma sanasi")
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM reminder_log WHERE user_id = ? AND reminder_date = ?",
+            (user_id, reminder_date),
+        ).fetchone()
+        return dict(row) if row is not None else None
 
 
 def import_tasks_from_json(vazifalar, source_path, source_sha256, db_path=DB_PATH):

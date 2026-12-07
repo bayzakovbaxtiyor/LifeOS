@@ -20,14 +20,19 @@ Ushbu hujjat LifeOS ning SQLite sxemasi va ma'lumotlar qatlami qoidalarini belgi
 | --- | --- | --- |
 | `connection_manager(db_path)` | Baza ulanishini ochadi, tranzaksiyani yakunlaydi va ulanishni yopadi. | `with` ichida ishlatiladigan ulanish. |
 | `initialize_database(db_path)` | Jadvallar va indeksni ular yo'q bo'lsa yaratadi. | Hech narsa qaytarmaydi. |
+| `get_daily_plan(plan_date, db_path)` | Sana bo'yicha tasdiqlangan kunlik rejani oladi. | Reja lug'ati yoki `None`. |
+| `save_daily_plan(content, model, plan_date, db_path)` | Foydalanuvchi tasdiqlagan rejani saqlaydi yoki shu sana rejasini yangilaydi. | Saqlangan reja lug'ati. |
 | `add_task(title, domain, priority, deadline, db_path)` | Takrorlanmagan vazifani qo'shadi. | Yangi vazifa maydonlari lug'ati. |
 | `get_tasks(status, db_path)` | Barcha vazifalarni yoki berilgan holatdagilarni oladi. | Vazifalar lug'atlari ro'yxati. |
+| `get_task_progress(db_path)` | Barcha, bajarilgan va bajarilmagan vazifalar sonini hamda foizini hisoblaydi. | `total`, `done`, `pending`, `percent` maydonli lug'at. |
 | `get_task(task_id, db_path)` | Doimiy ID bo'yicha bitta vazifani oladi. | Vazifa lug'ati yoki `None`. |
 | `complete_task(task_id, db_path)` | Vazifani bajarildi deb belgilaydi. | Yangilangan vazifa yoki `None`. |
 | `update_task(task_id, ..., db_path)` | Vazifa maydonlarini yangilaydi. | Yangilangan vazifa yoki `None`. |
 | `delete_task(task_id, db_path)` | Vazifani o'chiradi. | O'chirilgan vazifa yoki `None`. |
 
 `add_task`, `get_tasks`, `complete_task`, `update_task` va `delete_task` SQLite tranzaksiyasidan foydalanadi. Yozish amallari o'zgarishni boshlashdan oldin yozuv qulfini oladi. Qiymatlar parametrli so'rovlar orqali uzatiladi.
+
+Tonggi eslatma sozlamasi va kunlik yuborish urinishlari ham shu SQLite bazasida saqlanadi. `reminder_settings` egasining yoqish yoki o'chirish tanlovini saqlaydi. `reminder_log` har bir egasi va Toshkent sanasi uchun yagona qayd saqlaydi; yuborishdan avval qayd atomar qo'shiladi, shuning uchun Windows vazifasi takror ishga tushsa ham qayta xabar yuborilmaydi.
 
 Vazifalar ro'yxatida `#id` ko'rsatiladi. Telegram buyruqlari (`/done`, `/edit`, `/del`), inline tugmalar va terminal boshqaruvi aynan shu doimiy ID bilan ishlaydi. Vazifa o'chirilganda qolgan ID lar o'zgarmaydi; yangi vazifaga yangi ID beriladi.
 
@@ -154,6 +159,29 @@ JSON dan SQLite ga ko'chirish skripti bu jadvaldan migratsiyani qayta-qayta ishg
 
 Bu jadval migratsiya skriptida `CREATE TABLE IF NOT EXISTS` bilan yaratiladi. Vazifalar va migratsiya qaydi bitta tranzaksiyada saqlanadi; xato bo'lsa, ikkalasi ham qaytariladi.
 
+## Tonggi eslatma jadvallari
+
+`reminder_settings` jadvalida foydalanuvchi tanlagan eslatma holati saqlanadi. Eslatma sukut bo'yicha o'chirilgan; faqat `ALLOWED_USER_ID` egasi `/reminder on` yoki `/reminder off` orqali holatni o'zgartira oladi.
+
+| Ustun | Turi va qoida | Vazifasi |
+| --- | --- | --- |
+| `user_id` | `INTEGER PRIMARY KEY`, musbat | Eslatma oluvchining Telegram ID raqami. Bot faqat sozlangan egasiga yuboradi. |
+| `enabled` | `INTEGER`, 0 yoki 1 | Eslatma o'chirilgan yoki yoqilganini bildiradi. |
+| `updated_at` | `TEXT NOT NULL` | Holat oxirgi marta o'zgartirilgan UTC vaqt. |
+
+`reminder_log` bir kunda bir martadan ortiq yuborish urinishini to'sadi.
+
+| Ustun | Turi va qoida | Vazifasi |
+| --- | --- | --- |
+| `user_id` | `INTEGER`, musbat | Eslatma egasining Telegram ID raqami. |
+| `reminder_date` | `TEXT`, `YYYY-MM-DD` | Eslatma tegishli bo'lgan Toshkent mahalliy sanasi. |
+| `status` | `TEXT`, `sending`, `sent` yoki `failed` | Yuborish urinishining holati. `sending` qaydi Telegram so'rovidan oldin yoziladi. |
+| `attempted_at` | `TEXT NOT NULL` | Urinish boshlangan UTC vaqt. |
+| `finished_at` | `TEXT`, bo'sh bo'lishi mumkin | Urinish yakunlangan UTC vaqt. |
+| `error_type` | `TEXT`, bo'sh bo'lishi mumkin | Xato yuz berganda faqat xato turi; xato matni yoki token saqlanmaydi. |
+
+`(user_id, reminder_date)` birlamchi kaliti dublikatni cheklaydi. Yuborish xatosi bo'lsa ham shu sana uchun avtomatik qayta urinish qilinmaydi. Bu tanlov noaniq Telegram xatosidan keyingi dublikat xabar xavfini kamaytiradi, lekin xato kuni eslatma yetib bormasligi mumkin.
+
 ## Bo'sh qiymatlar va sanalarni tekshirish
 
 - `title`, `content`, `domain`, `status`, `priority`, `created_at`, `note_date`, `plan_date`, `updated_at` majburiy maydonlardir.
@@ -182,5 +210,7 @@ Bu xarita `data/tasks.json` dan SQLite ga bajarilgan ko'chirishda qo'llanilgan q
 ## Hozirgi qarorlar
 
 - `daily_notes` va `daily_plans` da sanaga `UNIQUE` qo'yiladi: bir sanada bitta joriy qayd va bitta joriy reja bo'ladi.
+- AI reja taklifi tasdiqlanguncha vaqtincha bot xotirasida turadi; faqat tasdiqlash amali `daily_plans` jadvaliga yozadi.
+- Reja sanasi Toshkent mahalliy sanasi bo'ladi. Shu sana uchun tasdiqlangan yangi reja eski yozuvni yangilaydi.
 - Rejalarning eski nusxalari bu sxemada alohida saqlanmaydi. Rejalar tarixi kerak bo'lsa, keyingi versiyada `daily_plan_history` jadvalini qo'shish masalasi ko'rib chiqiladi.
 - Telegram bot ommaviy sinov rejimida ishlasa, barcha foydalanuvchilar bir xil vazifalar ro'yxatini ko'radi. Hozir alohida foydalanuvchi ma'lumotlari saqlanmaydi.

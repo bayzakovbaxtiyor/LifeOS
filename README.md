@@ -7,10 +7,13 @@ LifeOS kunlik vazifalarni Telegram bot va terminal orqali boshqaradi. Sun'iy int
 - `/tasks`, `/add`, `/done`, `/edit` va `/del` buyruqlari orqali vazifalarni boshqarish.
 - Har bir vazifa yonidagi tugmalar orqali holatini almashtirish, tahrirlash va o'chirish.
 - Vazifani ro'yxatdagi o'rni bilan emas, o'zgarmas ID raqami bilan boshqarish.
+- Vazifaga 1-3 oralig'ida ustuvorlik va tugash muddatini berish.
 - Vazifalarni `data/lifeos.db` SQLite bazasida saqlash.
 - Barcha SQL amallarini `database.py` modulidan bajarish.
 - Bazaning bandligi yoki fayl manzili xatosida tushunarli xabar berish.
-- `/plan` orqali Gemini yordamida kunlik reja tuzish.
+- `/plan` orqali muddat, ustuvorlik va bo'sh vaqtga qarab Top-3 reja taklifi olish.
+- Rejani tasdiqlash yoki boshqa variant so'rash; tasdiqlanmagan taklif bazaga yozilmaydi.
+- `/reminder on` va `/reminder off` orqali faqat bot egasiga tonggi eslatmani boshqarish.
 
 ## Ommaviy sinov tartibi
 
@@ -29,6 +32,8 @@ Copy-Item .env.example .env
 ```
 
 `.env` fayliga Telegram bot tokeni, Gemini API kaliti va kerakli sozlamalarni kiriting. Token yoki API kalitini suhbatga, manba kodiga yoki Git tarixiga joylamang.
+
+`DAILY_AVAILABLE_MINUTES` odatiy holatda 240 daqiqa. Har bir so'rovda `/plan 180` deb boshqa vaqt berish mumkin. Qiymat 15-1440 daqiqa oralig'ida bo'lishi kerak.
 
 `LIFEOS_DB_PATH` odatiy holatda `data/lifeos.db` bo'ladi. Alohida sinov uchun PowerShell oynasida `$env:LIFEOS_DB_PATH = "data/lifeos_test.db"` deb vaqtincha belgilang. Sinov tugagach `Remove-Item Env:LIFEOS_DB_PATH` buyrug'i bilan sozlamani olib tashlang; keyingi ishga tushirish asosiy bazaga qaytadi.
 
@@ -51,6 +56,32 @@ python task_manager.py
 Eski `data/tasks.json` migratsiya manbasi sifatida saqlanadi. Ilovaning kundalik vazifa amallari JSON faylini o'zgartirmaydi; ular SQLite bazasiga yoziladi.
 
 Telegram bot, terminal boshqaruvi va AI rejalashtiruvchisi bir xil `LIFEOS_DB_PATH` qiymatidan foydalanadi. Sinovdan so'ng bu qiymat `data/lifeos.db` bo'lishi kerak.
+
+## Top-3 kunlik rejalashtirish
+
+Yangi vazifa qo'shganda ustuvorlik va muddatni ham ko'rsatish mumkin:
+
+```text
+/add Universitet | Imtihonga tayyorlanish | 1 | 2026-12-15
+```
+
+Ustuvorlik 1 eng yuqori, 2 o'rtacha, 3 pastroq. Muddat yo'q bo'lsa oxirgi maydonga `-` yozing. Mavjud vazifaning maydonlarini `/edit 14 Soha | Yangi nom | 1 | 2026-12-15` bilan o'zgartirish mumkin. Faqat nomni almashtirish uchun `/edit 14 Yangi nom`, faqat ustuvorlik uchun `/edit 14 | | 1` ishlaydi. Muddatni olib tashlash uchun `/edit 14 | | | -` yuboring.
+
+`/plan` kunlik bo'sh vaqt sozlamasini ishlatadi. Masalan, `/plan 180` shu taklif uchun 180 daqiqalik byudjet beradi. AI muddat yaqinligini hisobga oladi, bir xil muddat guruhida ustuvorlikni solishtiradi va rejalashtirilgan vaqt yig'indisini byudjetdan oshirmaydi.
+
+AI javobi avval taklif sifatida yuboriladi. `Tasdiqlash` bosilmaguncha `daily_plans` jadvali o'zgarmaydi; `Qayta tuzish` boshqa variant beradi, u saqlanmaydi. Tasdiqlanganda bugungi reja SQLite bazasiga yoziladi; o'sha sanada avvalgi reja bo'lsa yangilanadi. Ommaviy sinovda bu jadvaldagi reja barcha foydalanuvchilar uchun umumiy.
+
+## Tonggi eslatmalar
+
+`.env` faylida `REMINDER_TIME=08:00` va `TIMEZONE=Asia/Tashkent` sozlamalari ishlatiladi. Windows vaqt mintaqasi ham Toshkentga mos bo'lishi kerak. Bot egasi Telegram'da `/reminder on` bilan eslatmani yoqadi, `/reminder off` bilan o'chiradi; `/reminder` holatni ko'rsatadi. Eslatma ommaviy bot foydalanuvchilariga yuborilmaydi. `.env` qiymatini o'zgartirgandan so'ng botni qayta ishga tushiring va yangi vaqt uchun Windows vazifasini qayta o'rnating.
+
+Har kuni belgilangan vaqtda ishga tushishi uchun `.venv` va `.env` tayyor bo'lgach PowerShell'da bir marta bajaring:
+
+```powershell
+.\install_reminder_task.ps1
+```
+
+Windows Task Scheduler vazifasi `StartWhenAvailable` bilan sozlanadi. Kompyuter belgilangan paytda o'chiq bo'lsa, Windows qayta ishga tushib, egasi tizimga kirgach, bugungi eslatma vaqti o'tgan bo'lsa vazifa ishga tushadi. Bir kun uchun birinchi yuborish urinishi `reminder_log` jadvaliga xabar yuborishdan oldin yoziladi. Shu sabab vazifa takror ishga tushsa ham qayta xabar yuborilmaydi. Telegram yuborish xatosi yuz bersa, shu kunning urinishi qayta yuborilmaydi; bu noaniq ulanish xatosidan dublikat xabar yuborishning oldini oladi. Vazifa holatlari va xato turlari `data/reminder_scheduler.log` faylida qayd etiladi; maxfiy token yoki foydalanuvchi ID si yozilmaydi.
 
 ## Zaxiralash va tiklash
 

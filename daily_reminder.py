@@ -1,0 +1,103 @@
+"""Egasiga yuboriladigan, kuniga bir martalik tonggi eslatma."""
+
+import logging
+import os
+import re
+from datetime import datetime, time
+from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+import telebot
+from dotenv import load_dotenv
+
+BASE_DIR = Path(__file__).resolve().parent
+load_dotenv(BASE_DIR / ".env", override=True)
+
+import database
+
+logger = logging.getLogger("lifeos.daily_reminder")
+ESLATMA_MATNI = (
+    "☀️ Xayrli tong! LifeOS eslatmasi.\n\n"
+    "Bugungi vazifalaringizni ko'ring: /tasks\n"
+    "Kun rejasini tuzish: /plan"
+)
+
+
+class ReminderConfigurationError(Exception):
+    """Eslatma uchun maxfiy qiymatlarni oshkor qilmaydigan sozlama xatosi."""
+
+
+def _sozlamalarni_olish():
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    owner_text = os.getenv("ALLOWED_USER_ID", "").strip()
+    reminder_text = os.getenv("REMINDER_TIME", "08:00").strip()
+    timezone_name = os.getenv("TIMEZONE", "Asia/Tashkent").strip()
+
+    if not token:
+        raise ReminderConfigurationError(".env faylida Telegram bot tokeni sozlanmagan.")
+    if not owner_text.isdigit() or int(owner_text) < 1:
+        raise ReminderConfigurationError(".env faylida egasining Telegram ID raqami sozlanmagan.")
+    if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", reminder_text):
+        raise ReminderConfigurationError("REMINDER_TIME HH:MM shaklida bo'lishi kerak.")
+    try:
+        reminder_zone = ZoneInfo(timezone_name)
+    except (ZoneInfoNotFoundError, ValueError) as xato:
+        raise ReminderConfigurationError("TIMEZONE haqiqiy vaqt mintaqasi nomi bo'lishi kerak.") from xato
+
+    soat, daqiqa = (int(qism) for qism in reminder_text.split(":"))
+    return token, int(owner_text), time(soat, daqiqa), reminder_zone
+
+
+def eslatmani_yuborish(now=None, bot_client=None, db_path=database.DB_PATH):
+    """Egasiga yuboradi; Toshkent sanasida birinchi urinishdan keyin takrorlamaydi."""
+    token, owner_id, reminder_time, reminder_zone = _sozlamalarni_olish()
+    if now is None:
+        mahalliy_vaqt = datetime.now(reminder_zone)
+    elif not isinstance(now, datetime):
+        raise ValueError("Tekshiruv vaqti datetime ko'rinishida bo'lishi kerak.")
+    elif now.tzinfo is None:
+        mahalliy_vaqt = now.replace(tzinfo=reminder_zone)
+    else:
+        mahalliy_vaqt = now.astimezone(reminder_zone)
+
+    hozirgi_soat = mahalliy_vaqt.time().replace(tzinfo=None, second=0, microsecond=0)
+    if hozirgi_soat < reminder_time:
+        return "hali_vaqti_emas"
+    if not database.is_reminder_enabled(owner_id, db_path=db_path):
+        return "eslatma_o'chirilgan"
+
+    reminder_date = mahalliy_vaqt.date().isoformat()
+    if not database.reserve_daily_reminder(owner_id, reminder_date, db_path=db_path):
+        return "bugun_oldin_urinish_bor"
+
+    try:
+        telegram_bot = bot_client if bot_client is not None else telebot.TeleBot(token, threaded=False)
+        telegram_bot.send_message(owner_id, ESLATMA_MATNI)
+    except Exception as xato:
+        try:
+            database.finish_daily_reminder(
+                owner_id,
+                reminder_date,
+                status="failed",
+                error_type=type(xato).__name__,
+                db_path=db_path,
+            )
+        except database.DatabaseError as db_xato:
+            logger.error("Eslatma xato holatini qayd etib bo'lmadi: xato_turi=%s", type(db_xato).__name__)
+        logger.warning("Eslatma yuborilmadi: xato_turi=%s", type(xato).__name__)
+        return "yuborilmadi"
+
+    try:
+        database.finish_daily_reminder(
+            owner_id,
+            reminder_date,
+            status="sent",
+            db_path=db_path,
+        )
+    except database.DatabaseError as xato:
+        logger.error("Yuborilgan eslatma yakuni qayd etilmadi: xato_turi=%s", type(xato).__name__)
+    return "yuborildi"
+
+
+if __name__ == "__main__":
+    print(eslatmani_yuborish())

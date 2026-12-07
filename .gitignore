@@ -26,3 +26,4 @@ data/backups/
 data/*backup*
 data/*.db
 data/*.db-journal
+data/reminder_scheduler.log
