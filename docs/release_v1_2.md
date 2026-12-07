@@ -2,7 +2,7 @@
 
 ## Holat
 
-Relizga tayyorlanmoqda. Mahalliy integratsion tekshiruvlar va zaxiradan tiklash bajarildi. Egasining jonli Telegram buyruq oqimi hali tekshirilishi kerak; shu sabab GitHub relizi hozircha nashr qilinmagan.
+Reliz nomzodi `main` tarmog'iga `25b4825` topshiriq bilan yuborildi. Mahalliy integratsion tekshiruvlar va zaxiradan tiklash bajarildi. Egasining jonli Telegram buyruq oqimi hali tekshirilishi kerak; shu sabab yakuniy `v1.2` belgisi va GitHub relizi hozircha nashr qilinmagan.
 
 ## Sana va qamrov
 
@@ -35,4 +35,4 @@ Relizga tayyorlanmoqda. Mahalliy integratsion tekshiruvlar va zaxiradan tiklash 
 
 ## Relizni yakunlash uchun qolgan ish
 
-Ega o'z Telegram akkauntidan `/schedule`, `/plan` yuborib, taklifni tasdiqlasin va `/today` bilan natijani tekshirsin. Sana va haqiqiy natijani yuqoridagi ulanishlar jadvaliga kiritgach, v1.2 relizini GitHub ga chiqarish mumkin.
+Ega o'z Telegram akkauntidan `/schedule`, `/plan` yuborib, taklifni tasdiqlasin va `/today` bilan natijani tekshirsin. Sana va haqiqiy natijani yuqoridagi ulanishlar jadvaliga kiritgach, `v1.2` belgisi va GitHub relizini yakunlash mumkin.
