@@ -4,10 +4,10 @@ import re
 import threading
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import telebot
-from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton, BotCommand
+from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton, BotCommand, BotCommandScopeChat
 from telebot.apihelper import ApiTelegramException
 from dotenv import load_dotenv
 
@@ -15,9 +15,13 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(os.path.join(BASE_DIR, ".env"))
 
 import database
+import hemis_sync
+import lab_report
 from ai_planner import (
     AIPlannerError,
+    ai_togaragi_konspektini_tuzish,
     haftalik_tahlil_tuzish,
+    reja_vaqtlarini_qayta_hisoblash,
     reja_taklifini_tuzish,
     tekshir_ai_api_kaliti,
 )
@@ -46,6 +50,12 @@ PENDING_PLANS = {}
 PENDING_PLANS_LOCK = threading.Lock()
 PENDING_REVIEWS = {}
 PENDING_REVIEWS_LOCK = threading.Lock()
+PENDING_HEMIS_IMPORTS = set()
+PENDING_HEMIS_IMPORTS_LOCK = threading.Lock()
+PENDING_LAB_REPORTS = {}
+PENDING_LAB_REPORTS_LOCK = threading.Lock()
+PENDING_AI_CLUB_NOTES = {}
+PENDING_AI_CLUB_NOTES_LOCK = threading.Lock()
 AI_SOROV_COOLDOWN_SECONDS = 20
 AI_SOROV_LOCK = threading.Lock()
 AI_SOROVLAR_FAOL = set()
@@ -107,6 +117,39 @@ def ruxsat_yoq(message):
 
 def eslatma_egasimi(user_id):
     return ALLOWED_USER_ID.isdigit() and str(user_id) == ALLOWED_USER_ID
+
+
+def akademik_egasiga_ruxsat_bormi(message):
+    """Akademik shaxsiy ma'lumotlarni faqat egasining shaxsiy chatida ochadi."""
+    if not eslatma_egasimi(message.from_user.id):
+        ruxsat_yoq(message)
+        return False
+    if getattr(message.chat, "type", "private") != "private":
+        bot.reply_to(message, "Universitet jadvali va muddatlar faqat egasining shaxsiy chatida ishlaydi.")
+        return False
+    return True
+
+
+def vaqt_oraligini_ajratish(qism):
+    """/plan uchun soat oralig'i va ixtiyoriy daqiqa byudjetini o'qiydi."""
+    if re.fullmatch(r"\d+", qism):
+        daqiqa = int(qism)
+        if not 15 <= daqiqa <= 1440:
+            raise ValueError("Bo'sh vaqt byudjeti 15 dan 1440 daqiqagacha bo'lishi kerak.")
+        return "08:00", "22:00", daqiqa
+    moslik = re.fullmatch(
+        r"((?:[01]\d|2[0-3]):[0-5]\d)-((?:[01]\d|2[0-3]):[0-5]\d)(?:\s+(\d{1,4}))?",
+        qism,
+    )
+    if not moslik:
+        raise ValueError("Vaqtni HH:MM-HH:MM shaklida kiriting. Misol: /plan 08:00-18:00 240")
+    boshlanish, tugash, daqiqa_matni = moslik.groups()
+    if boshlanish >= tugash:
+        raise ValueError("Vaqt oralig'i tugashi boshlanishidan keyin bo'lishi kerak.")
+    daqiqa = int(daqiqa_matni) if daqiqa_matni else None
+    if daqiqa is not None and not 15 <= daqiqa <= 1440:
+        raise ValueError("Bo'sh vaqt byudjeti 15 dan 1440 daqiqagacha bo'lishi kerak.")
+    return boshlanish, tugash, daqiqa
 
 
 def eslatma_vakti_togrimi():
@@ -226,21 +269,37 @@ def reja_klaviaturasi(token):
 
 
 def _reja_taklifini_telegramga_chiqarish(chat_id, kutish_xabari, user_id, taklif):
+    try:
+        manba_holati = _oxirgi_sinxronlashni_formatlash()
+    except database.DatabaseError as xato:
+        baza_xatosini_qayd_et(xato, "reja_manbasi_holati")
+        manba_holati = "HEMIS holati olinmadi; reja mahalliy jadval yozuvlari bilan tuzildi."
     eslatmalar = [
-        "\n\nTasdiqlasangiz, taklif bugungi kunlik reja sifatida saqlanadi; oldingi reja bo'lsa yangilanadi."
+        "\n\nTasdiqlasangiz, ko'rsatilgan vaqt bloklari bugungi rejaga qo'shiladi. "
+        "Tasdiqlashda dars va band vaqtlar yana tekshiriladi.\n\n"
+        f"{manba_holati}"
     ]
-    if BOT_ACCESS_MODE == "public":
-        eslatmalar.append("\nOmmaviy sinovda tasdiqlangan kunlik reja umumiy bazada saqlanadi.")
     matn = taklif.content + "".join(eslatmalar)
     bolaklar = telegram_matnni_bolaklash(matn)
     token = uuid.uuid4().hex[:12]
     pending_key = (chat_id, user_id)
     with PENDING_PLANS_LOCK:
+        old_pending = PENDING_PLANS.get(pending_key)
+        old_message_ids = list(old_pending.get("message_ids", [])) if old_pending else []
         PENDING_PLANS[pending_key] = {
             "token": token,
             "taklif": taklif,
             "holat": "tayyor",
+            "message_ids": [],
         }
+
+    for old_message_id in old_message_ids:
+        if old_message_id == kutish_xabari.message_id:
+            continue
+        try:
+            bot.delete_message(chat_id, old_message_id)
+        except ApiTelegramException as xato:
+            telegramdagi_reja_xatosini_qayd_et(xato, "eski_reja_bolagini_ochirish")
 
     klaviatura = reja_klaviaturasi(token)
     try:
@@ -251,20 +310,27 @@ def _reja_taklifini_telegramga_chiqarish(chat_id, kutish_xabari, user_id, taklif
             reply_markup=klaviatura if len(bolaklar) == 1 else None,
         )
         birinchi_bolak_yuborildi = True
+        xabar_idlari = [kutish_xabari.message_id]
     except ApiTelegramException as xato:
         if "message is not modified" in str(xato).lower():
             birinchi_bolak_yuborildi = True
+            xabar_idlari = [kutish_xabari.message_id]
         else:
             telegramdagi_reja_xatosini_qayd_et(xato, "taklif_xabarini_tahrirlash")
             birinchi_bolak_yuborildi = False
 
     if not birinchi_bolak_yuborildi:
         try:
-            bot.send_message(
+            yuborilgan = bot.send_message(
                 chat_id,
                 bolaklar[0],
                 reply_markup=klaviatura if len(bolaklar) == 1 else None,
             )
+            xabar_idlari = [yuborilgan.message_id] if hasattr(yuborilgan, "message_id") else []
+            try:
+                bot.delete_message(chat_id, kutish_xabari.message_id)
+            except ApiTelegramException as xato:
+                telegramdagi_reja_xatosini_qayd_et(xato, "kutish_xabarini_ochirish")
         except ApiTelegramException as xato:
             telegramdagi_reja_xatosini_qayd_et(xato, "taklifni_yuborish")
             with PENDING_PLANS_LOCK:
@@ -273,16 +339,23 @@ def _reja_taklifini_telegramga_chiqarish(chat_id, kutish_xabari, user_id, taklif
 
     for index, bolak in enumerate(bolaklar[1:], start=1):
         try:
-            bot.send_message(
+            yuborilgan = bot.send_message(
                 chat_id,
                 bolak,
                 reply_markup=klaviatura if index == len(bolaklar) - 1 else None,
             )
+            if hasattr(yuborilgan, "message_id"):
+                xabar_idlari.append(yuborilgan.message_id)
         except ApiTelegramException as xato:
             telegramdagi_reja_xatosini_qayd_et(xato, "taklif_bolagini_yuborish")
             with PENDING_PLANS_LOCK:
                 PENDING_PLANS.pop(pending_key, None)
             return
+
+    with PENDING_PLANS_LOCK:
+        joriy = PENDING_PLANS.get(pending_key)
+        if joriy and joriy["token"] == token:
+            joriy["message_ids"] = xabar_idlari
 
 
 @bot.message_handler(commands=["myid"])
@@ -519,27 +592,59 @@ def boshlash(message):
         baza_xatosini_qayd_et(xato, "progressni_olish")
         progress_matni = "Joriy progressni hozir olib bo'lmadi."
 
+    akademik_yordam = ""
+    if eslatma_egasimi(message.from_user.id) and getattr(message.chat, "type", "private") == "private":
+        akademik_yordam = (
+            "\n4. Universitet jadvali va akademik muddatlar (egaga xos)\n"
+            "/schedule — bugungi jadval; /schedule hafta — kelasi 7 kun\n"
+            "/busy — bugungi darslar va band vaqtlar\n"
+            "/addbusy YYYY-MM-DD | HH:MM-HH:MM | Nomi\n"
+            "/delbusy ID — qo'lda kiritilgan band vaqtni o'chirish\n"
+            "/plan HH:MM-HH:MM [daqiqalik_byudjet] — jadvalga mos reja\n"
+        "/today — vaqt bloklari bilan tasdiqlangan reja\n"
+            "/addclass 1 | 09:00-10:20 | Matematika | Ma'ruza | 204\n"
+            "/editclass ID | kun | boshlanish-tugash | fan | tur | xona\n"
+            "/delclass ID — darsni o'chirish\n"
+            "/deadlines — ochiq akademik muddatlar\n"
+            "/hemis_sync — JSON fayldan jadval va topshiriq importi\n"
+            "/adddeadline Fan | Topshiriq | YYYY-MM-DD 18:00\n"
+            "/editdeadline ID | Fan | Topshiriq | YYYY-MM-DD 18:00\n"
+            "/donedeadline ID va /deldeadline ID\n"
+            "/exam — imtihonga tayyorgarlik mavzulari; /addexam bilan qo'shing\n"
+            "/exams — yaqin imtihon va o'zlashtirishi 70 foizdan past mavzular\n"
+            "/addexam Fan | YYYY-MM-DD | Mavzu | foiz — tayyorgarlikni qayd etish\n"
+            "/editexam ID bilan sana, mavzu yoki foizni o'zgartirish\n"
+            "/doneexam ID va /delexam ID\n"
+            "/tasks AI_Togaragi — shu sohaga tegishli vazifalarni filtrlash\n"
+            "/aitogaragi Mavzu — konspekt qoralamasini olish va tasdiqlab saqlash\n"
+            "/labreport Fan | Mavzu — amaliy ish hisobotini qoralama qilish\n"
+            "/labset maqsad | Matn — qoralama bo'limini to'ldirish; kod, natija, xulosa ham ishlaydi\n"
+            "Suratni qoralama vaqtida yuboring; tasdiqlashdan keyin Word fayli yuboriladi.\n"
+            "Hafta kuni: 1 dushanba, 7 yakshanba. Kiritilgan manba yozuvda saqlanadi.\n"
+        )
+
     matn = (
-        f"Salom, {message.from_user.first_name}! LifeOS v1.1 {yordamchi_turi} tayyor.\n"
+        f"Salom, {message.from_user.first_name}! LifeOS v1.2 {yordamchi_turi} tayyor.\n"
         f"{progress_matni}\n\n"
         f"{umumiy_royxat_eslatmasi}"
         "Mavjud buyruqlar: \n\n"
         "1. Vazifalar\n"
-        "/tasks — vazifalar ro'yxati\n"
+        "/tasks [soha] — vazifalar ro'yxati yoki soha bo'yicha filtr\n"
         "/add Soha | Vazifa nomi | Ustuvorlik | Muddat — vazifa qo'shish\n"
         "/done 14 — vazifani bajarildi deb belgilash\n"
         "/edit 14 Yangi nom — vazifani tahrirlash\n"
         "/del 14 — vazifani o'chirish\n"
         "/progress — bajarilgan va jami vazifalar nisbati\n\n"
         "2. Kunlik reja va eslatma\n"
-        "/plan yoki /plan 180 — kunlik reja taklifi\n"
-        "/today — tasdiqlangan bugungi rejani ko'rish\n"
-        "/reminder on, /reminder off yoki /reminder — tonggi eslatma\n\n"
+        "/plan 08:00-18:00 — dars va band vaqtlarni hisobga olgan reja (faqat egaga)\n"
+        "/today — vaqt bloklari bilan tasdiqlangan reja (faqat egaga)\n"
+        "/reminder on, /reminder off yoki /reminder — egaga tonggi dars va yaqin muddat eslatmasi\n\n"
         "3. Kun yakuni va haftalik tahlil\n"
         "/note — kun yakuni qaydi (faqat egasining shaxsiy chatida)\n"
         "/review — haftalik tahlil (faqat egasining shaxsiy chatida)\n"
         "/cancel — joriy muloqotni bekor qilish\n\n"
         "AI so'rovlari orasida kamida 20 soniya kuting.\n"
+        f"{akademik_yordam}"
         "Buyruqni bosqichma-bosqich bajarish uchun /help yuboring."
     )
     bot.reply_to(message, matn)
@@ -922,6 +1027,56 @@ def muloqotni_bekor_qilish(message):
         return
 
     pending_key = (message.chat.id, message.from_user.id)
+    with PENDING_HEMIS_IMPORTS_LOCK:
+        hemis_import_kutilmoqda = pending_key in PENDING_HEMIS_IMPORTS
+        PENDING_HEMIS_IMPORTS.discard(pending_key)
+    if hemis_import_kutilmoqda:
+        bot.reply_to(message, "HEMIS fayl importi bekor qilindi.")
+        return
+    with PENDING_AI_CLUB_NOTES_LOCK:
+        ai_qoralama = PENDING_AI_CLUB_NOTES.get(pending_key)
+        if ai_qoralama and ai_qoralama.get("holat") == "yaratilmoqda":
+            ai_qoralama["bekor_qilish_so'raldi"] = True
+            bot.reply_to(message, "AI to'garagi so'rovi bekor qilinadi. Yakunlangan qoralama saqlanmaydi.")
+            return
+        if ai_qoralama and ai_qoralama.get("holat") == "saqlanmoqda":
+            bot.reply_to(message, "Konspekt saqlanmoqda. Biroz kuting.")
+            return
+        if ai_qoralama:
+            PENDING_AI_CLUB_NOTES.pop(pending_key, None)
+            ai_xabar_id = ai_qoralama.get("preview_message_id")
+        else:
+            ai_xabar_id = None
+    if ai_qoralama:
+        if ai_xabar_id is not None:
+            try:
+                bot.edit_message_reply_markup(
+                    chat_id=message.chat.id, message_id=ai_xabar_id, reply_markup=None
+                )
+            except ApiTelegramException as xato:
+                telegramdagi_reja_xatosini_qayd_et(xato, "ai_togaragi_tugmalarini_olib_tashlash")
+        bot.reply_to(message, "AI to'garagi konspekti bekor qilindi. U saqlanmadi.")
+        return
+    with PENDING_LAB_REPORTS_LOCK:
+        lab_qoralama = PENDING_LAB_REPORTS.get(pending_key)
+        if lab_qoralama and lab_qoralama.get("holat") == "tasdiqlanmoqda":
+            bot.reply_to(message, "Hisobot tasdiqlanmoqda. Biroz kuting.")
+            return
+        if lab_qoralama:
+            PENDING_LAB_REPORTS.pop(pending_key, None)
+            lab_xabar_id = lab_qoralama.get("preview_message_id")
+        else:
+            lab_xabar_id = None
+    if lab_qoralama:
+        if lab_xabar_id is not None:
+            try:
+                bot.edit_message_reply_markup(
+                    chat_id=message.chat.id, message_id=lab_xabar_id, reply_markup=None
+                )
+            except ApiTelegramException as xato:
+                telegramdagi_reja_xatosini_qayd_et(xato, "hisobot_qoralama_tugmalarini_olib_tashlash")
+        bot.reply_to(message, "Amaliy ish hisoboti qoralamasi bekor qilindi. Word fayli yaratilmagan.")
+        return
     with PENDING_REVIEWS_LOCK:
         pending = PENDING_REVIEWS.get(pending_key)
         if pending is None:
@@ -1026,6 +1181,22 @@ def vazifalar_royxati(message):
         ruxsat_yoq(message)
         return
     try:
+        soha_filtri = (message.text or "").partition(" ")[2].strip()
+        if soha_filtri:
+            vazifalar = database.get_tasks(domain=soha_filtri)
+            if vazifalar:
+                qatorlar = [f"{soha_filtri} sohasidagi vazifalar:"]
+                qatorlar.extend(
+                    f"#{v['id']} {'✅' if v['status'] == 'done' else '⏳'} "
+                    f"{v['title']} | {v['priority']}-ustuvorlik | "
+                    f"Muddat: {v['deadline'] or 'belgilanmagan'}"
+                    for v in vazifalar
+                )
+                qatorlar.append("Boshqarish: /done ID, /edit ID, /del ID")
+                bot.reply_to(message, "\n".join(qatorlar))
+            else:
+                bot.reply_to(message, f"{soha_filtri} sohasida vazifa topilmadi.")
+            return
         matn, klaviatura = royxat_va_tugmalar()
         bot.reply_to(message, matn, reply_markup=klaviatura)
     except database.DatabaseError as xato:
@@ -1168,6 +1339,9 @@ def reja_tugmasi_bosilganda(call):
     if call.message is None:
         bot.answer_callback_query(call.id, "Bu reja taklifi yaroqsiz.", show_alert=True)
         return
+    if not eslatma_egasimi(call.from_user.id) or getattr(call.message.chat, "type", "private") != "private":
+        bot.answer_callback_query(call.id, "Bu reja faqat egasining shaxsiy chatida ishlaydi.", show_alert=True)
+        return
 
     turi, token = call.data.split("_", 1)
     pending_key = (call.message.chat.id, call.from_user.id)
@@ -1191,11 +1365,84 @@ def reja_tugmasi_bosilganda(call):
 
     if turi == "pc":
         try:
-            database.save_daily_plan(
-                taklif.content,
-                model=taklif.model,
-                plan_date=taklif.plan_date,
+            yangi_taklif = reja_vaqtlarini_qayta_hisoblash(taklif)
+        except (AIPlannerError, database.DatabaseError, ValueError) as xato:
+            baza_xatosini_qayd_et(xato, "rejani_tasdiqlashdan_oldin_qayta_tekshirish")
+            with PENDING_PLANS_LOCK:
+                hozirgi = PENDING_PLANS.get(pending_key)
+                if hozirgi and hozirgi["token"] == token:
+                    hozirgi["holat"] = "tayyor"
+            bot.answer_callback_query(call.id, "Jadvalni tekshirib bo'lmadi. Reja saqlanmadi.", show_alert=True)
+            return
+
+        if yangi_taklif is None:
+            sigmagan = ", ".join(
+                f"#{item['task_id']} {item['task_title']}" for item in taklif.task_details
             )
+            with PENDING_PLANS_LOCK:
+                hozirgi = PENDING_PLANS.get(pending_key)
+                if hozirgi and hozirgi["token"] == token:
+                    PENDING_PLANS.pop(pending_key, None)
+            bot.answer_callback_query(
+                call.id, "Yangi jadvalda mos bo'sh vaqt qolmadi. Reja saqlanmadi.", show_alert=True
+            )
+            try:
+                bot.edit_message_reply_markup(chat_id=chat_id, message_id=call.message.message_id, reply_markup=None)
+                bot.send_message(
+                    chat_id,
+                    "Dars yoki band vaqt yangilangan. Reja saqlanmadi. "
+                    f"Bo'sh oraliqqa sig'magan vazifalar: {sigmagan}.",
+                )
+            except ApiTelegramException as xato:
+                telegramdagi_reja_xatosini_qayd_et(xato, "reja_sigmaganini_yuborish")
+            return
+
+        if yangi_taklif.task_blocks != taklif.task_blocks:
+            bot.answer_callback_query(
+                call.id, "Jadval o'zgargan. Yangilangan vaqtlarni ko'rib, qayta tasdiqlang."
+            )
+            _reja_taklifini_telegramga_chiqarish(chat_id, call.message, user_id, yangi_taklif)
+            return
+
+        try:
+            database.save_daily_plan_with_blocks(
+                yangi_taklif.content,
+                model=yangi_taklif.model,
+                plan_date=yangi_taklif.plan_date,
+                blocks=list(yangi_taklif.task_blocks),
+            )
+        except database.ScheduleConflictError:
+            try:
+                yangilangan = reja_vaqtlarini_qayta_hisoblash(yangi_taklif)
+            except (AIPlannerError, database.DatabaseError, ValueError) as xato:
+                baza_xatosini_qayd_et(xato, "rejani_race_holatida_qayta_tekshirish")
+                yangilangan = None
+            if yangilangan is not None and yangilangan.task_blocks != yangi_taklif.task_blocks:
+                bot.answer_callback_query(
+                    call.id, "Jadval tasdiqlash vaqtida yangilandi. Yangi vaqtlarni ko'rib chiqing."
+                )
+                _reja_taklifini_telegramga_chiqarish(chat_id, call.message, user_id, yangilangan)
+                return
+            with PENDING_PLANS_LOCK:
+                hozirgi = PENDING_PLANS.get(pending_key)
+                if hozirgi and hozirgi["token"] == token:
+                    PENDING_PLANS.pop(pending_key, None)
+            bot.answer_callback_query(
+                call.id, "Jadval yana o'zgardi. Reja saqlanmadi; /plan ni qayta yuboring.", show_alert=True
+            )
+            try:
+                bot.edit_message_reply_markup(chat_id=chat_id, message_id=call.message.message_id, reply_markup=None)
+                if yangilangan is None:
+                    sigmagan = ", ".join(
+                        f"#{item['task_id']} {item['task_title']}" for item in yangi_taklif.task_details
+                    )
+                    bot.send_message(
+                        chat_id,
+                        f"Bo'sh oraliqqa sig'magan vazifalar: {sigmagan}. Reja saqlanmadi.",
+                    )
+            except ApiTelegramException as xato:
+                telegramdagi_reja_xatosini_qayd_et(xato, "eskirgan_reja_tugmalarini_olib_tashlash")
+            return
         except (database.DatabaseError, ValueError) as xato:
             baza_xatosini_qayd_et(xato, "kunlik_rejani_tasdiqlash")
             with PENDING_PLANS_LOCK:
@@ -1221,7 +1468,7 @@ def reja_tugmasi_bosilganda(call):
         try:
             bot.send_message(
                 chat_id,
-                f"✅ {taklif.plan_date} uchun reja tasdiqlandi va SQLite bazasiga saqlandi.\n"
+                f"✅ {yangi_taklif.plan_date} uchun reja vaqt bloklari bilan tasdiqlandi va saqlandi.\n"
                 "Ommaviy sinovda bugungi reja barcha foydalanuvchilar uchun umumiy.",
             )
         except ApiTelegramException as xato:
@@ -1266,6 +1513,8 @@ def reja_tugmasi_bosilganda(call):
         yangi_taklif = reja_taklifini_tuzish(
             available_minutes=taklif.available_minutes,
             previous_plan=taklif.content,
+            available_from=taklif.available_from,
+            available_until=taklif.available_until,
         )
     except (AIPlannerError, ValueError) as xato:
         with PENDING_PLANS_LOCK:
@@ -1569,6 +1818,18 @@ def tugma_bosilganda(call):
         haftalik_tahlil_tugmasi(call)
         return
 
+    if call.data.startswith("lr_"):
+        _lab_hisobot_tugmasi(call)
+        return
+
+    if call.data.startswith("ac_"):
+        _ai_togaragi_konspekt_tugmasi(call)
+        return
+
+    if call.data.startswith("th_"):
+        kritik_muddat_tugmasi_bosilganda(call)
+        return
+
     if call.data.startswith(("pc_", "pr_")):
         reja_tugmasi_bosilganda(call)
         return
@@ -1666,10 +1927,1131 @@ def tahrirni_saqlash(message, task_id):
     )
 
 
+HAFTA_KUNLARI = {
+    1: "Dushanba",
+    2: "Seshanba",
+    3: "Chorshanba",
+    4: "Payshanba",
+    5: "Juma",
+    6: "Shanba",
+    7: "Yakshanba",
+}
+
+
+def _akademik_xabarni_yuborish(message, matn):
+    bolaklar = telegram_matnni_bolaklash(matn)
+    bot.reply_to(message, bolaklar[0])
+    for bolak in bolaklar[1:]:
+        bot.send_message(message.chat.id, bolak)
+
+
+def _jadval_qatorini_yozish(dars):
+    xona = dars["room"] or "xona belgilanmagan"
+    return (
+        f"{dars['start_time']}–{dars['end_time']} | {dars['subject']} | "
+        f"{dars['lesson_type']} | {xona} | ID {dars['id']} | Manba: {dars['source']}"
+    )
+
+
+def _akademik_xatoni_yuborish(message, xato, amal):
+    if isinstance(xato, database.DatabaseError):
+        baza_xatosini_qayd_et(xato, amal)
+    bot.reply_to(message, str(xato))
+
+
+LAB_MAYDON_ALIASLARI = {
+    "maqsad": "goal",
+    "goal": "goal",
+    "bajarilgan_ish": "work_done",
+    "bajarilgan ish": "work_done",
+    "ish": "work_done",
+    "natija": "result",
+    "natijalar": "result",
+    "kod": "code",
+    "xulosa": "conclusion",
+}
+LAB_MAYDON_NOMLARI = {
+    "goal": "Maqsad",
+    "work_done": "Bajarilgan ish",
+    "result": "Natijalar",
+    "code": "Talaba kiritgan kod",
+    "conclusion": "Xulosa",
+}
+LAB_RASMLAR_ENG_KOP = 5
+LAB_RASM_ENG_KATTA_HAJM = 5 * 1024 * 1024
+
+
+def _lab_hisobot_matni(qoralama):
+    qatorlar = [
+        "Amaliy ish hisoboti qoralamasi",
+        f"Fan: {qoralama['fan']}",
+        f"Mavzu: {qoralama['mavzu']}",
+        f"Talaba: {lab_report.TALABA_TOLDIRADI}",
+        "",
+    ]
+    for kalit, sarlavha in LAB_MAYDON_NOMLARI.items():
+        qatorlar.extend([f"{sarlavha}:", qoralama.get(kalit) or lab_report.TALABA_TOLDIRADI, ""])
+    qatorlar.extend([
+        "Rasmlar va dalillar:",
+        f"{len(qoralama['images'])} ta surat qo'shilgan." if qoralama["images"] else lab_report.TALABA_TOLDIRADI,
+        "",
+        "Maydonni to'ldirish: /labset maqsad | Matn",
+        "Boshqa maydonlar: bajarilgan_ish, natija, kod, xulosa.",
+        "Qoralamani bekor qilish: /cancel",
+    ])
+    return "\n".join(qatorlar)
+
+
+def _lab_klaviatura(token):
+    klaviatura = InlineKeyboardMarkup()
+    klaviatura.row(
+        InlineKeyboardButton("✅ Tasdiqlab Word faylini olish", callback_data=f"lr_ok_{token}"),
+        InlineKeyboardButton("Bekor qilish", callback_data=f"lr_cancel_{token}"),
+    )
+    return klaviatura
+
+
+def _lab_qoralamani_korsatish(message, pending_key):
+    with PENDING_LAB_REPORTS_LOCK:
+        qoralama = PENDING_LAB_REPORTS.get(pending_key)
+        if not qoralama:
+            bot.reply_to(message, "Faol hisobot qoralamasi topilmadi. /labreport yuboring.")
+            return
+        if qoralama.get("holat") in {"ko'rib_chiqilmoqda", "tasdiqlanmoqda"}:
+            bot.reply_to(message, "Hisobot oynasi yangilanmoqda. Birozdan keyin qayta urinib ko'ring.")
+            return
+        old_xabar_id = qoralama.get("preview_message_id")
+        token = uuid.uuid4().hex[:12]
+        qoralama.update({"token": token, "holat": "ko'rib_chiqilmoqda", "preview_message_id": None})
+        matn = _lab_hisobot_matni(qoralama)
+
+    if old_xabar_id is not None:
+        try:
+            bot.edit_message_reply_markup(
+                chat_id=message.chat.id, message_id=old_xabar_id, reply_markup=None
+            )
+        except ApiTelegramException as xato:
+            telegramdagi_reja_xatosini_qayd_et(xato, "eski_hisobot_tugmalarini_olib_tashlash")
+
+    bolaklar = telegram_matnni_bolaklash(matn)
+    yuborilgan = None
+    try:
+        for indeks, bolak in enumerate(bolaklar):
+            tugma = _lab_klaviatura(token) if indeks == len(bolaklar) - 1 else None
+            if indeks == 0:
+                yuborilgan = bot.reply_to(message, bolak, reply_markup=tugma)
+            else:
+                yuborilgan = bot.send_message(message.chat.id, bolak, reply_markup=tugma)
+    except ApiTelegramException as xato:
+        telegramdagi_reja_xatosini_qayd_et(xato, "hisobot_qoralamasini_yuborish")
+        with PENDING_LAB_REPORTS_LOCK:
+            joriy = PENDING_LAB_REPORTS.get(pending_key)
+            if joriy and joriy.get("token") == token:
+                joriy["holat"] = "tayyor"
+        return
+
+    with PENDING_LAB_REPORTS_LOCK:
+        joriy = PENDING_LAB_REPORTS.get(pending_key)
+        if joriy and joriy.get("token") == token:
+            joriy["preview_message_id"] = getattr(yuborilgan, "message_id", None)
+            joriy["holat"] = "tayyor"
+
+
+@bot.message_handler(commands=["labreport"])
+def amaliy_hisobotni_boshlash(message):
+    if not akademik_egasiga_ruxsat_bormi(message):
+        return
+    argument = (message.text or "").partition(" ")[2].strip()
+    if "|" not in argument:
+        bot.reply_to(message, "Foydalanish: /labreport Fan | Amaliy ish mavzusi")
+        return
+    fan, mavzu = (qism.strip() for qism in argument.split("|", 1))
+    if not fan or not mavzu:
+        bot.reply_to(message, "Fan va amaliy ish mavzusini alohida kiriting.")
+        return
+    pending_key = (message.chat.id, message.from_user.id)
+    with PENDING_LAB_REPORTS_LOCK:
+        if pending_key in PENDING_LAB_REPORTS:
+            bot.reply_to(message, "Avvalgi qoralama mavjud. Uni to'ldiring yoki /cancel bilan bekor qiling.")
+            return
+        PENDING_LAB_REPORTS[pending_key] = {
+            "fan": fan,
+            "mavzu": mavzu,
+            "goal": "",
+            "work_done": "",
+            "result": "",
+            "code": "",
+            "conclusion": "",
+            "images": [],
+            "token": None,
+            "holat": "tayyorlash",
+            "preview_message_id": None,
+            "file_path": None,
+        }
+    _lab_qoralamani_korsatish(message, pending_key)
+
+
+@bot.message_handler(commands=["labset"])
+def amaliy_hisobot_maydonini_toldirish(message):
+    if not akademik_egasiga_ruxsat_bormi(message):
+        return
+    argument = (message.text or "").partition(" ")[2].strip()
+    if "|" not in argument:
+        bot.reply_to(message, "Foydalanish: /labset maydon | Matn. Masalan: /labset natija | 2.4 sekund")
+        return
+    maydon, qiymat = (qism.strip() for qism in argument.split("|", 1))
+    kalit = LAB_MAYDON_ALIASLARI.get(maydon.casefold())
+    if kalit is None:
+        bot.reply_to(message, "Maydonlar: maqsad, bajarilgan_ish, natija, kod yoki xulosa.")
+        return
+    if len(qiymat) > 20000:
+        bot.reply_to(message, "Maydon matni 20000 belgidan oshmasligi kerak.")
+        return
+    pending_key = (message.chat.id, message.from_user.id)
+    with PENDING_LAB_REPORTS_LOCK:
+        qoralama = PENDING_LAB_REPORTS.get(pending_key)
+        if not qoralama:
+            bot.reply_to(message, "Avval /labreport Fan | Mavzu yuboring.")
+            return
+        if qoralama.get("holat") != "tayyor":
+            bot.reply_to(message, "Hisobot oynasi yangilanmoqda. Birozdan keyin qayta urinib ko'ring.")
+            return
+        qoralama[kalit] = "" if qiymat.casefold() in {"-", "/skip", "talaba to'ldiradi"} else qiymat
+        qoralama["file_path"] = None
+    _lab_qoralamani_korsatish(message, pending_key)
+
+
+@bot.message_handler(content_types=["photo"])
+def amaliy_hisobotga_surat_qoshish(message):
+    if not akademik_egasiga_ruxsat_bormi(message):
+        return
+    pending_key = (message.chat.id, message.from_user.id)
+    with PENDING_LAB_REPORTS_LOCK:
+        qoralama = PENDING_LAB_REPORTS.get(pending_key)
+        if not qoralama:
+            bot.reply_to(message, "Suratni qoralamaga qo'shish uchun avval /labreport yuboring.")
+            return
+        if qoralama.get("holat") != "tayyor":
+            bot.reply_to(message, "Hisobot oynasi yangilanmoqda. Birozdan keyin qayta urinib ko'ring.")
+            return
+        if len(qoralama["images"]) >= LAB_RASMLAR_ENG_KOP:
+            bot.reply_to(message, f"Hisobotga ko'pi bilan {LAB_RASMLAR_ENG_KOP} ta surat qo'shish mumkin.")
+            return
+
+    suratlar = getattr(message, "photo", None) or []
+    surat = suratlar[-1] if suratlar else None
+    hajm = getattr(surat, "file_size", None)
+    if not surat or (hajm is not None and hajm > LAB_RASM_ENG_KATTA_HAJM):
+        bot.reply_to(message, "Surat topilmadi yoki 5 MB dan katta.")
+        return
+    try:
+        fayl = bot.get_file(surat.file_id)
+        baytlar = bot.download_file(fayl.file_path)
+        if not baytlar or len(baytlar) > LAB_RASM_ENG_KATTA_HAJM:
+            raise ValueError("Surat bo'sh yoki 5 MB dan katta.")
+    except Exception as xato:
+        logger.warning("Hisobot surati olinmadi: xato_turi=%s", type(xato).__name__)
+        bot.reply_to(message, "Suratni hozir qabul qilib bo'lmadi. Qayta yuboring.")
+        return
+    with PENDING_LAB_REPORTS_LOCK:
+        qoralama = PENDING_LAB_REPORTS.get(pending_key)
+        if not qoralama or qoralama.get("holat") != "tayyor":
+            bot.reply_to(message, "Qoralama o'zgargan yoki tasdiqlanmoqda. Surat qo'shilmadi.")
+            return
+        if len(qoralama["images"]) >= LAB_RASMLAR_ENG_KOP:
+            bot.reply_to(message, f"Hisobotga ko'pi bilan {LAB_RASMLAR_ENG_KOP} ta surat qo'shish mumkin.")
+            return
+        qoralama["images"].append(baytlar)
+        qoralama["file_path"] = None
+    _lab_qoralamani_korsatish(message, pending_key)
+
+
+def _lab_hisobot_tugmasi(call):
+    if not eslatma_egasimi(call.from_user.id):
+        bot.answer_callback_query(call.id, "Ruxsat yo'q", show_alert=True)
+        return
+    xabar = getattr(call, "message", None)
+    if not xabar or getattr(xabar.chat, "type", "") != "private" or xabar.chat.id != call.from_user.id:
+        bot.answer_callback_query(call.id, "Bu amal faqat egasining shaxsiy chatida ishlaydi.", show_alert=True)
+        return
+    qismlar = call.data.split("_", 2)
+    if len(qismlar) != 3 or qismlar[1] not in {"ok", "cancel"}:
+        bot.answer_callback_query(call.id, "Hisobot tugmasi noto'g'ri.", show_alert=True)
+        return
+    amal, token = qismlar[1], qismlar[2]
+    pending_key = (xabar.chat.id, call.from_user.id)
+    with PENDING_LAB_REPORTS_LOCK:
+        qoralama = PENDING_LAB_REPORTS.get(pending_key)
+        if not qoralama or qoralama.get("token") != token:
+            bot.answer_callback_query(call.id, "Bu qoralama eskirgan. Yangisini ko'rib chiqing.", show_alert=True)
+            return
+        if qoralama.get("holat") == "tasdiqlanmoqda":
+            bot.answer_callback_query(call.id, "Hisobot tayyorlanmoqda.")
+            return
+        if qoralama.get("holat") != "tayyor":
+            bot.answer_callback_query(call.id, "Qoralama hali to'liq ko'rsatilmagan. Biroz kuting.", show_alert=True)
+            return
+        if amal == "cancel":
+            PENDING_LAB_REPORTS.pop(pending_key, None)
+            bekor_qilish = True
+        else:
+            qoralama["holat"] = "tasdiqlanmoqda"
+            bekor_qilish = False
+            nusxa = dict(qoralama)
+            nusxa["images"] = list(qoralama["images"])
+
+    if bekor_qilish:
+        try:
+            bot.edit_message_reply_markup(chat_id=xabar.chat.id, message_id=xabar.message_id, reply_markup=None)
+        except ApiTelegramException as xato:
+            telegramdagi_reja_xatosini_qayd_et(xato, "hisobotni_bekor_qilish")
+        bot.answer_callback_query(call.id, "Qoralama bekor qilindi.")
+        bot.send_message(xabar.chat.id, "Amaliy ish hisoboti bekor qilindi. Word fayli yaratilmagan.")
+        return
+
+    try:
+        yoli = nusxa.get("file_path")
+        if not yoli:
+            shablon = os.getenv("LIFEOS_LAB_REPORT_TEMPLATE", "").strip() or None
+            yoli = lab_report.create_lab_report(
+                nusxa["fan"], nusxa["mavzu"],
+                goal=nusxa["goal"], work_done=nusxa["work_done"],
+                result=nusxa["result"], code=nusxa["code"],
+                conclusion=nusxa["conclusion"], images=nusxa["images"],
+                template_path=shablon,
+            )
+            with PENDING_LAB_REPORTS_LOCK:
+                joriy = PENDING_LAB_REPORTS.get(pending_key)
+                if joriy and joriy.get("token") == token:
+                    joriy["file_path"] = str(yoli)
+        with open(yoli, "rb") as oqim:
+            bot.send_document(
+                xabar.chat.id,
+                oqim,
+                caption=f"{nusxa['fan']} — {nusxa['mavzu']} amaliy ish hisoboti.",
+            )
+    except Exception as xato:
+        logger.warning("Amaliy hisobot tayyorlanmadi yoki yuborilmadi: xato_turi=%s", type(xato).__name__)
+        with PENDING_LAB_REPORTS_LOCK:
+            joriy = PENDING_LAB_REPORTS.get(pending_key)
+            if joriy and joriy.get("token") == token:
+                joriy["holat"] = "tayyor"
+        bot.answer_callback_query(call.id, "Hisobot yuborilmadi. Qoralama saqlandi; tugmani qayta bosing.", show_alert=True)
+        return
+
+    with PENDING_LAB_REPORTS_LOCK:
+        joriy = PENDING_LAB_REPORTS.get(pending_key)
+        if joriy and joriy.get("token") == token:
+            PENDING_LAB_REPORTS.pop(pending_key, None)
+    try:
+        bot.edit_message_reply_markup(chat_id=xabar.chat.id, message_id=xabar.message_id, reply_markup=None)
+    except ApiTelegramException as xato:
+        telegramdagi_reja_xatosini_qayd_et(xato, "hisobot_tasdiqlash_tugmalarini_olib_tashlash")
+    bot.answer_callback_query(call.id, "Hisobot tasdiqlandi va yuborildi.")
+
+
+def _oxirgi_sinxronlashni_formatlash():
+    holat = database.get_latest_academic_sync()
+    if holat is None:
+        return (
+            "Ma'lumotlar LifeOS mahalliy bazasidan olinadi. HEMIS fayl importi hali bajarilmagan."
+        )
+    vaqt = datetime.fromisoformat(
+        holat["last_success_at"].replace("Z", "+00:00")
+    ).astimezone(ZoneInfo("Asia/Tashkent"))
+    jonli_holat = {
+        "not_tested": "o'tkazilmagan",
+        "verified": "oxirgi tekshiruvda ulangan",
+        "failed": "uzilgan; mahalliy nusxa ishlatilmoqda",
+    }.get(holat["live_check_status"], "noma'lum")
+    return (
+        f"Ma'lumotlar LifeOS mahalliy bazasidan olinadi. Oxirgi HEMIS importi: "
+        f"{vaqt:%Y-%m-%d %H:%M} Toshkent vaqti ({holat['source_name']}).\n"
+        f"Jonli HEMIS tekshiruvi: {jonli_holat}."
+    )
+
+
+@bot.message_handler(commands=["hemis_sync"])
+def hemis_importni_boshlash(message):
+    if not akademik_egasiga_ruxsat_bormi(message):
+        return
+    kalit = (message.chat.id, message.from_user.id)
+    with PENDING_HEMIS_IMPORTS_LOCK:
+        PENDING_HEMIS_IMPORTS.add(kalit)
+    bot.reply_to(
+        message,
+        "LifeOS HEMIS JSON faylini keyingi xabar sifatida yuboring. "
+        "Fayl 2 MB dan kichik bo'lsin. Bekor qilish uchun /cancel yuboring. "
+        "Namuna: data/samples/hemis_export_sample.json. "
+        "Namuna importi jonli HEMIS ulanishini tasdiqlamaydi.",
+    )
+
+
+@bot.message_handler(content_types=["document"])
+def hemis_json_faylini_import_qilish(message):
+    if not akademik_egasiga_ruxsat_bormi(message):
+        return
+    kalit = (message.chat.id, message.from_user.id)
+    with PENDING_HEMIS_IMPORTS_LOCK:
+        if kalit not in PENDING_HEMIS_IMPORTS:
+            bot.reply_to(message, "Avval /hemis_sync buyrug'ini yuboring.")
+            return
+
+    hujjat = getattr(message, "document", None)
+    fayl_nomi = getattr(hujjat, "file_name", "") if hujjat else ""
+    fayl_hajmi = getattr(hujjat, "file_size", None) if hujjat else None
+    if not fayl_nomi.lower().endswith(".json"):
+        bot.reply_to(message, "Faqat .json fayl yuboring. Import hali bekor qilinmadi.")
+        return
+    if (
+        isinstance(fayl_hajmi, bool)
+        or not isinstance(fayl_hajmi, int)
+        or not 1 <= fayl_hajmi <= hemis_sync.BAKS_ENG_KATTA
+    ):
+        bot.reply_to(message, "Fayl hajmi 1 baytdan 2 MB gacha bo'lishi kerak.")
+        return
+    with PENDING_HEMIS_IMPORTS_LOCK:
+        if kalit not in PENDING_HEMIS_IMPORTS:
+            bot.reply_to(message, "HEMIS fayl importi bekor qilingan yoki yakunlangan.")
+            return
+        PENDING_HEMIS_IMPORTS.discard(kalit)
+
+    try:
+        malumot = bot.get_file(hujjat.file_id)
+        fayl_baytlari = bot.download_file(malumot.file_path)
+        if len(fayl_baytlari) != fayl_hajmi:
+            raise hemis_sync.HemisImportError("Yuklangan fayl hajmi kutilgan qiymatga mos kelmadi.")
+        natija = hemis_sync.import_payload(fayl_baytlari)
+    except (hemis_sync.HemisImportError, database.DatabaseError) as xato:
+        if isinstance(xato, database.DatabaseError):
+            baza_xatosini_qayd_et(xato, "hemis_fayl_importi")
+        bot.reply_to(message, f"Import bajarilmadi: {xato}")
+        return
+    except Exception as xato:
+        logger.warning("HEMIS fayl importi to'xtadi: xato_turi=%s", type(xato).__name__)
+        bot.reply_to(message, "Faylni import qilib bo'lmadi. Keyinroq qayta urinib ko'ring.")
+        return
+    bot.reply_to(message, hemis_sync.natijani_formatlash(natija))
+
+
+@bot.message_handler(commands=["schedule"])
+def universitet_jadvalini_korsatish(message):
+    if not akademik_egasiga_ruxsat_bormi(message):
+        return
+    qism = (message.text or "").partition(" ")[2].strip().casefold()
+    if qism not in ("", "hafta"):
+        bot.reply_to(message, "Foydalanish: /schedule yoki /schedule hafta")
+        return
+    bugun = datetime.now(ZoneInfo("Asia/Tashkent")).date()
+    try:
+        if qism == "hafta":
+            qatorlar = []
+            for siljish in range(7):
+                sana = bugun + timedelta(days=siljish)
+                darslar = database.get_class_schedule(
+                    weekday=sana.isoweekday(), on_date=sana.isoformat()
+                )
+                if darslar:
+                    qatorlar.append(f"{HAFTA_KUNLARI[sana.isoweekday()]} {sana.isoformat()}")
+                    qatorlar.extend(_jadval_qatorini_yozish(dars) for dars in darslar)
+                    qatorlar.append("")
+            matn = "Keyingi 7 kunlik universitet jadvali:\n\n" + ("\n".join(qatorlar).strip() or "Bu davrda dars kiritilmagan.")
+        else:
+            darslar = database.get_class_schedule(
+                weekday=bugun.isoweekday(), on_date=bugun.isoformat()
+            )
+            qatorlar = [_jadval_qatorini_yozish(dars) for dars in darslar]
+            matn = (
+                f"Bugungi jadval — {HAFTA_KUNLARI[bugun.isoweekday()]}, {bugun.isoformat()}:\n\n"
+                + ("\n".join(qatorlar) if qatorlar else "Bugun uchun dars kiritilmagan.")
+            )
+        matn += "\n\n" + _oxirgi_sinxronlashni_formatlash()
+        _akademik_xabarni_yuborish(message, matn)
+    except (database.DatabaseError, ValueError) as xato:
+        _akademik_xatoni_yuborish(message, xato, "universitet_jadvali")
+
+
+@bot.message_handler(commands=["addclass"])
+def dars_qoshish(message):
+    if not akademik_egasiga_ruxsat_bormi(message):
+        return
+    maydonlar = [q.strip() for q in (message.text or "").partition(" ")[2].split("|")]
+    if not 5 <= len(maydonlar) <= 8:
+        bot.reply_to(
+            message,
+            "Format: /addclass kun | HH:MM-HH:MM | Fan | Dars turi | Xona "
+            "| amal boshlanish sanasi | amal tugash sanasi | manba",
+        )
+        return
+    try:
+        if "-" not in maydonlar[1]:
+            raise ValueError("Vaqt oralig'i HH:MM-HH:MM shaklida bo'lishi kerak.")
+        boshlanish, tugash = (q.strip() for q in maydonlar[1].split("-", 1))
+        kun = int(maydonlar[0])
+        valid_from = maydonlar[5] if len(maydonlar) > 5 and maydonlar[5] else None
+        valid_until = maydonlar[6] if len(maydonlar) > 6 and maydonlar[6] not in ("", "-") else None
+        source = maydonlar[7] if len(maydonlar) > 7 and maydonlar[7] else "manual"
+        dars = database.add_class_schedule(
+            kun, boshlanish, tugash, maydonlar[2], maydonlar[3],
+            None if maydonlar[4] in ("", "-") else maydonlar[4],
+            valid_from, valid_until, source,
+        )
+    except (ValueError, database.DatabaseError) as xato:
+        _akademik_xatoni_yuborish(message, xato, "universitet_darsi_qoshish")
+        return
+    bot.reply_to(message, f"Dars qo'shildi. ID: {dars['id']}. Manba: {dars['source']}.")
+
+
+@bot.message_handler(commands=["editclass"])
+def darsni_tahrirlash(message):
+    if not akademik_egasiga_ruxsat_bormi(message):
+        return
+    maydonlar = [q.strip() for q in (message.text or "").partition(" ")[2].split("|")]
+    if not 6 <= len(maydonlar) <= 9 or not maydonlar[0].isdigit():
+        bot.reply_to(
+            message,
+            "Format: /editclass ID | kun | HH:MM-HH:MM | Fan | Dars turi | Xona "
+            "| amal boshlanish sanasi | amal tugash sanasi | manba",
+        )
+        return
+    try:
+        if "-" not in maydonlar[2]:
+            raise ValueError("Vaqt oralig'i HH:MM-HH:MM shaklida bo'lishi kerak.")
+        boshlanish, tugash = (q.strip() for q in maydonlar[2].split("-", 1))
+        qiymatlar = {
+            "weekday": int(maydonlar[1]),
+            "start_time": boshlanish,
+            "end_time": tugash,
+            "subject": maydonlar[3],
+            "lesson_type": maydonlar[4],
+            "room": None if maydonlar[5] in ("", "-") else maydonlar[5],
+        }
+        if len(maydonlar) > 6 and maydonlar[6]:
+            qiymatlar["valid_from"] = maydonlar[6]
+        if len(maydonlar) > 7:
+            qiymatlar["valid_until"] = None if maydonlar[7] in ("", "-") else maydonlar[7]
+        if len(maydonlar) > 8 and maydonlar[8]:
+            qiymatlar["source"] = maydonlar[8]
+        dars = database.update_class_schedule(int(maydonlar[0]), **qiymatlar)
+    except (ValueError, database.DatabaseError) as xato:
+        _akademik_xatoni_yuborish(message, xato, "universitet_darsini_tahrirlash")
+        return
+    if dars is None:
+        bot.reply_to(message, "Bunday ID li dars topilmadi.")
+        return
+    bot.reply_to(message, f"Dars yangilandi: ID {dars['id']} | {_jadval_qatorini_yozish(dars)}")
+
+
+@bot.message_handler(commands=["delclass"])
+def darsni_ochirish(message):
+    if not akademik_egasiga_ruxsat_bormi(message):
+        return
+    qism = (message.text or "").partition(" ")[2].strip()
+    if not qism.isdigit():
+        bot.reply_to(message, "Dars ID raqamini kiriting. Misol: /delclass 12")
+        return
+    try:
+        dars = database.delete_class_schedule(int(qism))
+    except (ValueError, database.DatabaseError) as xato:
+        _akademik_xatoni_yuborish(message, xato, "universitet_darsini_ochirish")
+        return
+    bot.reply_to(message, "Dars o'chirildi." if dars else "Bunday ID li dars topilmadi.")
+
+
+def _muddat_sana_va_vaqtini_ajratish(matn):
+    qism = matn.split(maxsplit=1)
+    sana = qism[0] if qism else ""
+    vaqt = qism[1] if len(qism) > 1 else None
+    return sana, vaqt
+
+
+def kritik_muddat_tugmasi_bosilganda(call):
+    """Ega va muddat holatini qayta tekshirib, tezkor tezis tuzilmasini yuboradi."""
+    if call.message is None:
+        bot.answer_callback_query(call.id, "Bu tugma yaroqsiz.", show_alert=True)
+        return
+    if not eslatma_egasimi(call.from_user.id) or getattr(call.message.chat, "type", "private") != "private":
+        bot.answer_callback_query(call.id, "Bu amal faqat egasining shaxsiy chatida ishlaydi.", show_alert=True)
+        return
+    qism = call.data.partition("_")[2]
+    if not qism.isdigit() or int(qism) < 1:
+        bot.answer_callback_query(call.id, "Muddat raqami yaroqsiz.", show_alert=True)
+        return
+
+    try:
+        muddat = database.get_academic_deadline(int(qism))
+        if muddat is None:
+            bot.answer_callback_query(call.id, "Bu muddat topilmadi yoki o'chirilgan.", show_alert=True)
+            return
+        if muddat["status"] != "pending":
+            bot.answer_callback_query(call.id, "Bu topshiriq allaqachon bajarilgan.", show_alert=True)
+            return
+        hudud = ZoneInfo(REMINDER_TIMEZONE)
+        hozir = datetime.now(hudud)
+        soat = muddat["due_time"] or "23:59:59"
+        tugash = datetime.fromisoformat(f"{muddat['due_date']}T{soat}").replace(tzinfo=hudud)
+        qolgan = tugash - hozir
+        if qolgan < timedelta(0):
+            bot.answer_callback_query(call.id, "Bu topshiriq muddati o'tib ketgan.", show_alert=True)
+            return
+        if qolgan >= timedelta(hours=24):
+            bot.answer_callback_query(call.id, "Bu muddat endi 24 soatlik tezkor oynada emas.", show_alert=True)
+            return
+    except (database.DatabaseError, ValueError, ZoneInfoNotFoundError) as xato:
+        baza_xatosini_qayd_et(xato, "kritik_muddatni_qayta_tekshirish")
+        bot.answer_callback_query(call.id, "Muddatni qayta tekshirib bo'lmadi.", show_alert=True)
+        return
+
+    vaqt_matni = muddat["due_date"]
+    if muddat["due_time"]:
+        vaqt_matni += f" {muddat['due_time']}"
+    matn = (
+        f"📝 Tezis uchun tezkor tuzilma\n"
+        f"Fan: {muddat['subject']}\n"
+        f"Topshiriq: {muddat['title']}\n"
+        f"Muddat: {vaqt_matni}\n\n"
+        "1. Topshiriq shartini aniqlang: mavzu, hajm, format va baholash mezoni.\n"
+        "2. Asosiy savolni bitta aniq jumlada yozing.\n"
+        "3. O'z tezis fikringizni bir jumlada bayon qiling.\n"
+        "4. Fikringizni asoslaydigan 2 yoki 3 ishonchli manbani tekshiring.\n"
+        "5. Har bir dalilga manba va qisqa izoh qo'shing.\n"
+        "6. Kirish, dalillar va xulosa qismlarini yozib, topshiriq shartiga mosligini tekshiring.\n\n"
+        "Bu tuzilmani tekshirilgan manbalar va o'z fikringiz bilan to'ldiring."
+    )
+    bot.answer_callback_query(call.id, "Tezis tuzilmasi tayyor.")
+    bolaklar = telegram_matnni_bolaklash(matn)
+    try:
+        for bolak in bolaklar:
+            bot.send_message(call.message.chat.id, bolak)
+    except ApiTelegramException as xato:
+        telegramdagi_reja_xatosini_qayd_et(xato, "kritik_muddat_tezis_tuzilmasini_yuborish")
+
+
+def _muddatlarni_formatlash(muddatlar):
+    if not muddatlar:
+        return "Hozircha ochiq akademik muddat yo'q."
+    qatorlar = ["Ochiq akademik muddatlar:"]
+    for muddat in muddatlar:
+        vaqt = f" {muddat['due_time']}" if muddat["due_time"] else ""
+        qatorlar.append(
+            f"ID {muddat['id']} | {muddat['due_date']}{vaqt} | "
+            f"{muddat['subject']} | {muddat['title']} | Manba: {muddat['source']}"
+        )
+    return "\n".join(qatorlar)
+
+
+@bot.message_handler(commands=["deadlines"])
+def akademik_muddatlarni_korsatish(message):
+    if not akademik_egasiga_ruxsat_bormi(message):
+        return
+    try:
+        matn = _muddatlarni_formatlash(database.get_academic_deadlines())
+        matn += "\n\n" + _oxirgi_sinxronlashni_formatlash()
+        _akademik_xabarni_yuborish(message, matn)
+    except (database.DatabaseError, ValueError) as xato:
+        _akademik_xatoni_yuborish(message, xato, "akademik_muddatlarni_olish")
+
+
+@bot.message_handler(commands=["adddeadline"])
+def akademik_muddat_qoshish(message):
+    if not akademik_egasiga_ruxsat_bormi(message):
+        return
+    maydonlar = [q.strip() for q in (message.text or "").partition(" ")[2].split("|")]
+    if not 3 <= len(maydonlar) <= 4:
+        bot.reply_to(message, "Format: /adddeadline Fan | Topshiriq | YYYY-MM-DD [HH:MM] | manba")
+        return
+    try:
+        sana, vaqt = _muddat_sana_va_vaqtini_ajratish(maydonlar[2])
+        source = maydonlar[3] if len(maydonlar) == 4 and maydonlar[3] else "manual"
+        muddat = database.add_academic_deadline(
+            maydonlar[0], maydonlar[1], sana, vaqt, source
+        )
+    except (ValueError, database.DatabaseError) as xato:
+        _akademik_xatoni_yuborish(message, xato, "akademik_muddat_qoshish")
+        return
+    bot.reply_to(message, f"Muddat qo'shildi. ID: {muddat['id']}. Manba: {muddat['source']}.")
+
+
+@bot.message_handler(commands=["editdeadline"])
+def akademik_muddatni_tahrirlash(message):
+    if not akademik_egasiga_ruxsat_bormi(message):
+        return
+    maydonlar = [q.strip() for q in (message.text or "").partition(" ")[2].split("|")]
+    if not 4 <= len(maydonlar) <= 5 or not maydonlar[0].isdigit():
+        bot.reply_to(message, "Format: /editdeadline ID | Fan | Topshiriq | YYYY-MM-DD [HH:MM] | manba")
+        return
+    try:
+        sana, vaqt = _muddat_sana_va_vaqtini_ajratish(maydonlar[3])
+        qiymatlar = {"subject": maydonlar[1], "title": maydonlar[2], "due_date": sana, "due_time": vaqt}
+        if len(maydonlar) == 5 and maydonlar[4]:
+            qiymatlar["source"] = maydonlar[4]
+        muddat = database.update_academic_deadline(int(maydonlar[0]), **qiymatlar)
+    except (ValueError, database.DatabaseError) as xato:
+        _akademik_xatoni_yuborish(message, xato, "akademik_muddatni_tahrirlash")
+        return
+    if muddat is None:
+        bot.reply_to(message, "Bunday ID li muddat topilmadi.")
+        return
+    bot.reply_to(message, f"Akademik muddat yangilandi. ID: {muddat['id']}.")
+
+
+@bot.message_handler(commands=["donedeadline"])
+def akademik_muddatni_tugatish(message):
+    if not akademik_egasiga_ruxsat_bormi(message):
+        return
+    qism = (message.text or "").partition(" ")[2].strip()
+    if not qism.isdigit():
+        bot.reply_to(message, "Muddat ID raqamini kiriting. Misol: /donedeadline 12")
+        return
+    try:
+        muddat = database.complete_academic_deadline(int(qism))
+    except (ValueError, database.DatabaseError) as xato:
+        _akademik_xatoni_yuborish(message, xato, "akademik_muddatni_tugatish")
+        return
+    bot.reply_to(message, "Muddat bajarildi." if muddat else "Bunday ID li muddat topilmadi.")
+
+
+@bot.message_handler(commands=["deldeadline"])
+def akademik_muddatni_ochirish(message):
+    if not akademik_egasiga_ruxsat_bormi(message):
+        return
+    qism = (message.text or "").partition(" ")[2].strip()
+    if not qism.isdigit():
+        bot.reply_to(message, "Muddat ID raqamini kiriting. Misol: /deldeadline 12")
+        return
+    try:
+        muddat = database.delete_academic_deadline(int(qism))
+    except (ValueError, database.DatabaseError) as xato:
+        _akademik_xatoni_yuborish(message, xato, "akademik_muddatni_ochirish")
+        return
+    bot.reply_to(message, "Akademik muddat o'chirildi." if muddat else "Bunday ID li muddat topilmadi.")
+
+
+def _imtihonlar_royxatini_tuzish(bandlar):
+    bugun = _kun_sanasini_olish()
+    kelgusi_sanalar = sorted(
+        band["exam_date"] for band in bandlar
+        if band.get("exam_date") and band["exam_date"] >= bugun
+    )
+    qatorlar = ["Semestr imtihonlari va tayyorgarlik holati:"]
+    if kelgusi_sanalar:
+        yaqin_sana = kelgusi_sanalar[0]
+        yaqinlar = [band for band in bandlar if band.get("exam_date") == yaqin_sana]
+        qatorlar.append(f"\nYaqin imtihon: {yaqin_sana}")
+        for band in yaqinlar:
+            qatorlar.append(
+                f"- {band['subject']} | {band['topic']} | "
+                f"O'zlashtirish: {band['mastery_score']} foiz"
+            )
+    else:
+        qatorlar.append("\nYaqin sanali imtihon kiritilmagan.")
+
+    kam_tayyor = [band for band in bandlar if band["mastery_score"] < 70]
+    qatorlar.append("\nKam tayyorlangan mavzular (70 foizdan past):")
+    if kam_tayyor:
+        qatorlar.extend(
+            f"- {band['subject']} | {band['topic']} | "
+            f"{band['mastery_score']} foiz | Imtihon: {band['exam_date'] or 'sana kiritilmagan'}"
+            for band in kam_tayyor
+        )
+    else:
+        qatorlar.append("- Bunday mavzu yo'q.")
+    qatorlar.append("\nTayyorgarlik mavzulari: /addexam bilan qo'shing, /editexam bilan yangilang.")
+    return "\n".join(qatorlar)
+
+
+@bot.message_handler(commands=["exam", "exams"])
+def imtihonga_tayyorgarlikni_korsatish(message):
+    if not akademik_egasiga_ruxsat_bormi(message):
+        return
+    try:
+        bandlar = database.get_exam_prep_items()
+        if not bandlar:
+            bot.reply_to(message, "Imtihon mavzulari kiritilmagan. /addexam bilan qo'shing.")
+            return
+        matn = _imtihonlar_royxatini_tuzish(bandlar)
+        _akademik_xabarni_yuborish(message, matn)
+    except (database.DatabaseError, ValueError) as xato:
+        _akademik_xatoni_yuborish(message, xato, "imtihonga_tayyorgarlikni_olish")
+
+
+@bot.message_handler(commands=["addexam"])
+def imtihon_mavzusi_qoshish(message):
+    if not akademik_egasiga_ruxsat_bormi(message):
+        return
+    maydonlar = [q.strip() for q in (message.text or "").partition(" ")[2].split("|")]
+    if not 4 <= len(maydonlar) <= 6:
+        bot.reply_to(message, "Format: /addexam Fan | YYYY-MM-DD | Mavzu | O'zlashtirish foizi")
+        return
+    try:
+        ikkinchi_sana = maydonlar[1] == "-" or bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", maydonlar[1]))
+        uchinchi_sana = maydonlar[2] == "-" or bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", maydonlar[2]))
+        if len(maydonlar) == 4 and ikkinchi_sana and maydonlar[3].isdigit():
+            if maydonlar[1] == "-":
+                raise ValueError("Imtihon sanasini YYYY-MM-DD shaklida kiriting.")
+            item = database.add_exam_prep_item(
+                maydonlar[0], maydonlar[2],
+                exam_date=maydonlar[1], mastery_score=int(maydonlar[3]),
+            )
+        elif uchinchi_sana and maydonlar[3].isdigit():
+            muddat_id = None if len(maydonlar) < 5 or maydonlar[4] in ("", "-") else int(maydonlar[4])
+            izoh = maydonlar[5] if len(maydonlar) > 5 else None
+            item = database.add_exam_prep_item(
+                maydonlar[0], maydonlar[1],
+                None if maydonlar[2] == "-" else maydonlar[2],
+                int(maydonlar[3]), muddat_id, izoh,
+            )
+        else:
+            raise ValueError("Format: /addexam Fan | YYYY-MM-DD | Mavzu | O'zlashtirish foizi")
+    except (ValueError, database.DatabaseError) as xato:
+        _akademik_xatoni_yuborish(message, xato, "imtihon_mavzusi_qoshish")
+        return
+    bot.reply_to(
+        message,
+        f"Tayyorgarlik mavzusi qo'shildi. ID {item['id']} | "
+        f"Imtihon: {item['exam_date'] or 'sana kiritilmagan'} | "
+        f"O'zlashtirish: {item['mastery_score']} foiz.",
+    )
+
+
+@bot.message_handler(commands=["editexam"])
+def imtihon_mavzusini_tahrirlash(message):
+    if not akademik_egasiga_ruxsat_bormi(message):
+        return
+    maydonlar = [q.strip() for q in (message.text or "").partition(" ")[2].split("|")]
+    if not 5 <= len(maydonlar) <= 7 or not maydonlar[0].isdigit():
+        bot.reply_to(message, "Format: /editexam ID | Fan | YYYY-MM-DD | Mavzu | O'zlashtirish foizi")
+        return
+    try:
+        if len(maydonlar) == 5 and (maydonlar[2] == "-" or re.fullmatch(r"\d{4}-\d{2}-\d{2}", maydonlar[2])):
+            item = database.update_exam_prep_item(
+                int(maydonlar[0]), subject=maydonlar[1], exam_date=None if maydonlar[2] == "-" else maydonlar[2],
+                topic=maydonlar[3], mastery_score=int(maydonlar[4]),
+            )
+        else:
+            target_date = None if maydonlar[3] in ("", "-") else maydonlar[3]
+            deadline_id = None
+            if len(maydonlar) > 5 and maydonlar[5] not in ("", "-"):
+                deadline_id = int(maydonlar[5])
+            izoh = maydonlar[6] if len(maydonlar) > 6 else None
+            item = database.update_exam_prep_item(
+                int(maydonlar[0]), subject=maydonlar[1], topic=maydonlar[2],
+                target_date=target_date, planned_minutes=int(maydonlar[4]),
+                academic_deadline_id=deadline_id, notes=izoh,
+            )
+    except (ValueError, database.DatabaseError) as xato:
+        _akademik_xatoni_yuborish(message, xato, "imtihon_mavzusini_tahrirlash")
+        return
+    bot.reply_to(
+        message,
+        f"Tayyorgarlik yangilandi. ID {item['id']} | "
+        f"O'zlashtirish: {item['mastery_score']} foiz."
+        if item else "Bunday ID li mavzu topilmadi.",
+    )
+
+
+@bot.message_handler(commands=["doneexam"])
+def imtihon_mavzusini_tugatish(message):
+    if not akademik_egasiga_ruxsat_bormi(message):
+        return
+    qism = (message.text or "").partition(" ")[2].strip()
+    if not qism.isdigit():
+        bot.reply_to(message, "Mavzu ID raqamini kiriting. Misol: /doneexam 12")
+        return
+    try:
+        item = database.complete_exam_prep_item(int(qism))
+    except (ValueError, database.DatabaseError) as xato:
+        _akademik_xatoni_yuborish(message, xato, "imtihon_mavzusini_tugatish")
+        return
+    bot.reply_to(message, "Tayyorgarlik bajarildi." if item else "Bunday ID li mavzu topilmadi.")
+
+
+@bot.message_handler(commands=["delexam"])
+def imtihon_mavzusini_ochirish(message):
+    if not akademik_egasiga_ruxsat_bormi(message):
+        return
+    qism = (message.text or "").partition(" ")[2].strip()
+    if not qism.isdigit():
+        bot.reply_to(message, "Mavzu ID raqamini kiriting. Misol: /delexam 12")
+        return
+    try:
+        item = database.delete_exam_prep_item(int(qism))
+    except (ValueError, database.DatabaseError) as xato:
+        _akademik_xatoni_yuborish(message, xato, "imtihon_mavzusini_ochirish")
+        return
+    bot.reply_to(message, "Tayyorgarlik mavzusi o'chirildi." if item else "Bunday ID li mavzu topilmadi.")
+
+
+def _ai_togaragi_klaviaturasi(token):
+    klaviatura = InlineKeyboardMarkup(row_width=2)
+    klaviatura.add(
+        InlineKeyboardButton("✅ Tasdiqlab saqlash", callback_data=f"ac_save_{token}"),
+        InlineKeyboardButton("Bekor qilish", callback_data=f"ac_cancel_{token}"),
+    )
+    return klaviatura
+
+
+def _ai_togaragi_konspekt_tugmasi(call):
+    if not eslatma_egasimi(call.from_user.id):
+        bot.answer_callback_query(call.id, "Ruxsat yo'q", show_alert=True)
+        return
+    xabar = getattr(call, "message", None)
+    if not xabar or getattr(xabar.chat, "type", "") != "private" or xabar.chat.id != call.from_user.id:
+        bot.answer_callback_query(call.id, "Bu amal faqat egasining shaxsiy chatida ishlaydi.", show_alert=True)
+        return
+    qismlar = call.data.split("_", 2)
+    if len(qismlar) != 3 or qismlar[1] not in {"save", "cancel"}:
+        bot.answer_callback_query(call.id, "Konspekt tugmasi yaroqsiz.", show_alert=True)
+        return
+    pending_key = (xabar.chat.id, call.from_user.id)
+    amal, token = qismlar[1], qismlar[2]
+    with PENDING_AI_CLUB_NOTES_LOCK:
+        qoralama = PENDING_AI_CLUB_NOTES.get(pending_key)
+        if not qoralama or qoralama.get("token") != token:
+            bot.answer_callback_query(call.id, "Bu qoralama eskirgan. Yangisini so'rang.", show_alert=True)
+            return
+        if qoralama.get("holat") != "tayyor":
+            bot.answer_callback_query(call.id, "Konspekt hali tayyor emas.", show_alert=True)
+            return
+        if amal == "cancel":
+            PENDING_AI_CLUB_NOTES.pop(pending_key, None)
+            konspekt = None
+        else:
+            qoralama["holat"] = "saqlanmoqda"
+            konspekt = dict(qoralama)
+
+    if amal == "cancel":
+        try:
+            bot.edit_message_reply_markup(chat_id=xabar.chat.id, message_id=xabar.message_id, reply_markup=None)
+        except ApiTelegramException as xato:
+            telegramdagi_reja_xatosini_qayd_et(xato, "ai_togaragi_qoralamasini_bekor_qilish")
+        bot.answer_callback_query(call.id, "Konspekt saqlanmadi.")
+        bot.send_message(xabar.chat.id, "AI to'garagi konspekti bekor qilindi.")
+        return
+
+    try:
+        yozuv = database.add_ai_club_note(konspekt["topic"], konspekt["content"])
+    except (database.DatabaseError, ValueError) as xato:
+        if isinstance(xato, database.DatabaseError):
+            baza_xatosini_qayd_et(xato, "ai_togaragi_konspektini_saqlash")
+        with PENDING_AI_CLUB_NOTES_LOCK:
+            joriy = PENDING_AI_CLUB_NOTES.get(pending_key)
+            if joriy and joriy.get("token") == token:
+                joriy["holat"] = "tayyor"
+        bot.answer_callback_query(call.id, "Konspekt saqlanmadi. Qoralama saqlandi; qayta urinib ko'ring.", show_alert=True)
+        return
+
+    with PENDING_AI_CLUB_NOTES_LOCK:
+        joriy = PENDING_AI_CLUB_NOTES.get(pending_key)
+        if joriy and joriy.get("token") == token:
+            PENDING_AI_CLUB_NOTES.pop(pending_key, None)
+    try:
+        bot.edit_message_reply_markup(chat_id=xabar.chat.id, message_id=xabar.message_id, reply_markup=None)
+    except ApiTelegramException as xato:
+        telegramdagi_reja_xatosini_qayd_et(xato, "ai_togaragi_tasdiqlash_tugmalarini_olib_tashlash")
+    bot.answer_callback_query(call.id, "Konspekt tasdiqlandi.")
+    bot.send_message(xabar.chat.id, f"Konspekt saqlandi. Yozuv ID: {yozuv['id']}.")
+
+
+@bot.message_handler(commands=["aitogaragi"])
+def ai_togaragi_boshqarish(message):
+    if not akademik_egasiga_ruxsat_bormi(message):
+        return
+    mavzu = (message.text or "").partition(" ")[2].strip()
+    if not mavzu:
+        try:
+            vazifalar = database.get_tasks(status="pending", domain="AI_Togaragi")
+            konspektlar = database.get_ai_club_notes(limit=10)
+        except (database.DatabaseError, ValueError) as xato:
+            _akademik_xatoni_yuborish(message, xato, "ai_togaragi_royxati")
+            return
+        qatorlar = ["AI_Togaragi sohasidagi bajarilmagan vazifalar:"]
+        qatorlar.extend(
+            f"- #{v['id']} {v['title']} | ustuvorlik {v['priority']}"
+            for v in vazifalar
+        )
+        if not vazifalar:
+            qatorlar.append("- Vazifa topilmadi. /add AI_Togaragi | Vazifa nomi bilan qo'shing.")
+        qatorlar.append("\nTasdiqlangan konspektlar:")
+        qatorlar.extend(
+            f"- ID {q['id']} | {q['topic']} | {q['created_at']}"
+            for q in reversed(konspektlar)
+        )
+        if not konspektlar:
+            qatorlar.append("- Hali saqlangan konspekt yo'q.")
+        qatorlar.append("\nYangi konspekt qoralamasi: /aitogaragi Mavzu")
+        _akademik_xabarni_yuborish(message, "\n".join(qatorlar))
+        return
+    if len(mavzu) > 300:
+        bot.reply_to(message, "Mavzu 300 belgidan oshmasligi kerak.")
+        return
+
+    pending_key = (message.chat.id, message.from_user.id)
+    with PENDING_AI_CLUB_NOTES_LOCK:
+        if pending_key in PENDING_AI_CLUB_NOTES:
+            bot.reply_to(message, "Oldingi AI to'garagi qoralamasi bor. Uni tasdiqlang yoki /cancel yuboring.")
+            return
+
+    ruxsat, kutish_soni = ai_sorovga_ruxsat_olish(message.from_user.id)
+    if not ruxsat:
+        bot.reply_to(message, ai_kutish_matni(kutish_soni))
+        return
+    kutish_xabari = bot.reply_to(message, "AI to'garagi uchun konspekt tayyorlanmoqda...")
+    with PENDING_AI_CLUB_NOTES_LOCK:
+        PENDING_AI_CLUB_NOTES[pending_key] = {
+            "topic": mavzu,
+            "content": None,
+            "token": None,
+            "holat": "yaratilmoqda",
+            "preview_message_id": None,
+        }
+    try:
+        konspekt_matni = ai_togaragi_konspektini_tuzish(mavzu)
+    except (AIPlannerError, ValueError) as xato:
+        logger.warning("AI to'garagi konspekti tayyorlanmadi: xato_turi=%s", type(xato).__name__)
+        with PENDING_AI_CLUB_NOTES_LOCK:
+            PENDING_AI_CLUB_NOTES.pop(pending_key, None)
+        try:
+            bot.edit_message_text(
+                chat_id=message.chat.id, message_id=kutish_xabari.message_id, text=str(xato)
+            )
+        except ApiTelegramException as telegram_xatosi:
+            telegramdagi_reja_xatosini_qayd_et(telegram_xatosi, "ai_togaragi_xatosini_yuborish")
+        return
+    except Exception as xato:
+        logger.warning("AI to'garagi ichki xato bilan to'xtadi: xato_turi=%s", type(xato).__name__)
+        with PENDING_AI_CLUB_NOTES_LOCK:
+            PENDING_AI_CLUB_NOTES.pop(pending_key, None)
+        try:
+            bot.edit_message_text(
+                chat_id=message.chat.id, message_id=kutish_xabari.message_id,
+                text="Konspektni hozir tayyorlab bo'lmadi. Keyinroq qayta urinib ko'ring.",
+            )
+        except ApiTelegramException as telegram_xatosi:
+            telegramdagi_reja_xatosini_qayd_et(telegram_xatosi, "ai_togaragi_xatosini_yuborish")
+        return
+    finally:
+        ai_sorov_yakunlandi(message.from_user.id)
+
+    with PENDING_AI_CLUB_NOTES_LOCK:
+        joriy = PENDING_AI_CLUB_NOTES.get(pending_key)
+        if not joriy or joriy.get("bekor_qilish_so'raldi"):
+            PENDING_AI_CLUB_NOTES.pop(pending_key, None)
+            bekor_qilingan = True
+        else:
+            bekor_qilingan = False
+            token = uuid.uuid4().hex[:12]
+            joriy.update({"content": konspekt_matni, "token": token, "holat": "ko'rsatilmoqda"})
+    if bekor_qilingan:
+        try:
+            bot.edit_message_text(
+                chat_id=message.chat.id, message_id=kutish_xabari.message_id,
+                text="AI to'garagi so'rovi bekor qilindi. Konspekt saqlanmadi.",
+            )
+        except ApiTelegramException as xato:
+            telegramdagi_reja_xatosini_qayd_et(xato, "bekor_qilingan_ai_togaragi_sorovi")
+        return
+
+    matn = (
+        f"AI to'garagi konspekti qoralamasi\nMavzu: {mavzu}\n\n{konspekt_matni}\n\n"
+        "Ko'rib chiqing. Saqlash faqat tasdiqlash tugmasi bosilganda bajariladi."
+    )
+    bolaklar = telegram_matnni_bolaklash(matn)
+    yuborilgan = None
+    try:
+        bot.edit_message_text(
+            chat_id=message.chat.id,
+            message_id=kutish_xabari.message_id,
+            text=bolaklar[0],
+            reply_markup=_ai_togaragi_klaviaturasi(token) if len(bolaklar) == 1 else None,
+        )
+        yuborilgan = kutish_xabari if len(bolaklar) == 1 else None
+        for indeks, bolak in enumerate(bolaklar[1:], start=1):
+            yuborilgan = bot.send_message(
+                message.chat.id,
+                bolak,
+                reply_markup=_ai_togaragi_klaviaturasi(token) if indeks == len(bolaklar) - 1 else None,
+            )
+    except ApiTelegramException as xato:
+        telegramdagi_reja_xatosini_qayd_et(xato, "ai_togaragi_qoralamasini_yuborish")
+        with PENDING_AI_CLUB_NOTES_LOCK:
+            PENDING_AI_CLUB_NOTES.pop(pending_key, None)
+        return
+    with PENDING_AI_CLUB_NOTES_LOCK:
+        joriy = PENDING_AI_CLUB_NOTES.get(pending_key)
+        if joriy and joriy.get("token") == token:
+            joriy.update({"preview_message_id": getattr(yuborilgan, "message_id", None), "holat": "tayyor"})
+
+
+@bot.message_handler(commands=["busy"])
+def band_vaqtlarni_korsatish(message):
+    if not akademik_egasiga_ruxsat_bormi(message):
+        return
+    sana = (message.text or "").partition(" ")[2].strip() or _kun_sanasini_olish()
+    try:
+        darslar = database.get_class_schedule(on_date=sana)
+        bandlar = database.get_busy_intervals(busy_date=sana)
+    except (database.DatabaseError, ValueError) as xato:
+        _akademik_xatoni_yuborish(message, xato, "band_vaqtlarni_olish")
+        return
+    qatorlar = [f"{sana} kuni band vaqtlar:"]
+    qatorlar.extend(
+        f"Dars: {d['start_time']}-{d['end_time']} | {d['subject']}"
+        for d in darslar
+    )
+    qatorlar.extend(
+        f"Band vaqt: {b['start_time']}-{b['end_time']} | {b['title']} | ID {b['id']}"
+        for b in bandlar if b["busy_type"] == "busy"
+    )
+    qatorlar.extend(
+        f"Reja: {b['start_time']}-{b['end_time']} | {b['title']}"
+        for b in bandlar if b["busy_type"] == "plan"
+    )
+    bot.reply_to(message, "\n".join(qatorlar) if len(qatorlar) > 1 else f"{sana} kuni band vaqt yo'q.")
+
+
+@bot.message_handler(commands=["addbusy"])
+def band_vaqt_qoshish(message):
+    if not akademik_egasiga_ruxsat_bormi(message):
+        return
+    maydonlar = [q.strip() for q in (message.text or "").partition(" ")[2].split("|")]
+    if len(maydonlar) != 3 or not maydonlar[1].count("-") == 1:
+        bot.reply_to(message, "Format: /addbusy YYYY-MM-DD | HH:MM-HH:MM | Band vaqt nomi")
+        return
+    vaqtlar = [q.strip() for q in maydonlar[1].split("-", 1)]
+    try:
+        band = database.add_busy_interval(
+            maydonlar[0], vaqtlar[0], vaqtlar[1], maydonlar[2]
+        )
+    except (database.DatabaseError, ValueError) as xato:
+        _akademik_xatoni_yuborish(message, xato, "band_vaqt_qoshish")
+        return
+    bot.reply_to(
+        message,
+        f"Band vaqt qo'shildi. ID {band['id']}: {band['busy_date']} "
+        f"{band['start_time']}-{band['end_time']} | {band['title']}",
+    )
+
+
+@bot.message_handler(commands=["delbusy"])
+def band_vaqt_ochirish(message):
+    if not akademik_egasiga_ruxsat_bormi(message):
+        return
+    qism = (message.text or "").partition(" ")[2].strip()
+    if not qism.isdigit() or int(qism) < 1:
+        bot.reply_to(message, "Band vaqt ID raqamini kiriting. Misol: /delbusy 4")
+        return
+    try:
+        band = database.delete_busy_interval(int(qism))
+    except (database.DatabaseError, ValueError) as xato:
+        _akademik_xatoni_yuborish(message, xato, "band_vaqt_ochirish")
+        return
+    bot.reply_to(message, "Band vaqt o'chirildi." if band else "Bunday ID li band vaqt topilmadi.")
+
+
 @bot.message_handler(commands=["today"])
 def bugungi_rejani_korsatish(message):
-    if not ruxsat_bormi(message.from_user.id):
-        ruxsat_yoq(message)
+    if not akademik_egasiga_ruxsat_bormi(message):
         return
     sana = _kun_sanasini_olish()
     try:
@@ -1693,17 +3075,20 @@ def bugungi_rejani_korsatish(message):
 
 @bot.message_handler(commands=["plan"])
 def ai_reja_tg(message):
-    if not ruxsat_bormi(message.from_user.id):
-        ruxsat_yoq(message)
+    if not akademik_egasiga_ruxsat_bormi(message):
         return
 
     qism = (message.text or "").partition(" ")[2].strip()
-    if qism and not qism.isdigit():
-        bot.reply_to(message, "Bo'sh vaqtni daqiqalarda kiriting. Misol: /plan 180")
+    if not qism:
+        bot.reply_to(
+            message,
+            "O'qish mumkin bo'lgan vaqtni kiriting. Misol: /plan 08:00-18:00 yoki /plan 08:00-18:00 180",
+        )
         return
-    available_minutes = int(qism) if qism else None
-    if available_minutes is not None and not 15 <= available_minutes <= 1440:
-        bot.reply_to(message, "Bo'sh vaqt 15 dan 1440 daqiqagacha bo'lishi kerak.")
+    try:
+        available_from, available_until, available_minutes = vaqt_oraligini_ajratish(qism)
+    except ValueError as xato:
+        bot.reply_to(message, str(xato))
         return
 
     ruxsat, kutish_soni = ai_sorovga_ruxsat_olish(message.from_user.id)
@@ -1714,7 +3099,11 @@ def ai_reja_tg(message):
     kutish_xabari = None
     try:
         kutish_xabari = bot.reply_to(message, "⏳ Top-3 reja taklifi tayyorlanmoqda...")
-        taklif = reja_taklifini_tuzish(available_minutes=available_minutes)
+        taklif = reja_taklifini_tuzish(
+            available_minutes=available_minutes,
+            available_from=available_from,
+            available_until=available_until,
+        )
     except (AIPlannerError, ValueError) as xato:
         logger.warning("AI reja taklifi tayyorlanmadi: xato_turi=%s", type(xato).__name__)
         if kutish_xabari is not None:
@@ -1751,30 +3140,65 @@ def ai_reja_tg(message):
 
 
 def _buyruqlar_menyusini_yangilash():
-    buyruqlar = [
+    umumiy_buyruqlar = [
         BotCommand("start", "Boshlash va buyruqlar guruhlari"),
         BotCommand("help", "Yordam va buyruqlar"),
-        BotCommand("tasks", "Vazifalar: ro'yxat"),
+        BotCommand("tasks", "Vazifalar: ro'yxat va soha filtri"),
         BotCommand("add", "Vazifalar: yangi vazifa"),
         BotCommand("done", "Vazifalar: bajarildi deb belgilash"),
         BotCommand("edit", "Vazifalar: tahrirlash"),
         BotCommand("del", "Vazifalar: o'chirish"),
         BotCommand("progress", "Vazifalar: joriy progress"),
-        BotCommand("plan", "Kunlik reja: AI taklifi"),
-        BotCommand("today", "Kunlik reja: tasdiqlangan rejani ko'rish"),
         BotCommand("reminder", "Eslatma: holatni boshqarish"),
         BotCommand("note", "Kun yakuni: qayd yozish"),
         BotCommand("review", "Haftalik tahlil: boshlash"),
         BotCommand("cancel", "Joriy muloqotni bekor qilish"),
     ]
+    egaga_xos_buyruqlar = umumiy_buyruqlar + [
+        BotCommand("plan", "Jadvalga mos kunlik reja"),
+        BotCommand("today", "Tasdiqlangan bugungi rejani ko'rish"),
+        BotCommand("schedule", "Universitet jadvali"),
+        BotCommand("busy", "Band vaqtlarni ko'rish"),
+        BotCommand("addbusy", "Band vaqt qo'shish"),
+        BotCommand("delbusy", "Band vaqtni o'chirish"),
+        BotCommand("deadlines", "Akademik muddatlar"),
+        BotCommand("hemis_sync", "HEMIS JSON faylini import qilish"),
+        BotCommand("addclass", "Jadvalga dars qo'shish"),
+        BotCommand("editclass", "Jadvaldagi darsni tahrirlash"),
+        BotCommand("delclass", "Jadvaldan darsni o'chirish"),
+        BotCommand("adddeadline", "Akademik muddat qo'shish"),
+        BotCommand("editdeadline", "Akademik muddatni tahrirlash"),
+        BotCommand("donedeadline", "Muddatni bajarildi deb belgilash"),
+        BotCommand("deldeadline", "Akademik muddatni o'chirish"),
+        BotCommand("exam", "Imtihonga tayyorgarlik"),
+        BotCommand("addexam", "Tayyorgarlik mavzusi qo'shish"),
+        BotCommand("editexam", "Tayyorgarlik mavzusini tahrirlash"),
+        BotCommand("doneexam", "Tayyorgarlikni bajarildi deb belgilash"),
+        BotCommand("delexam", "Tayyorgarlik mavzusini o'chirish"),
+        BotCommand("exams", "Yaqin imtihon va past tayyorgarlik"),
+        BotCommand("aitogaragi", "AI to'garagi: mavzu konspekti"),
+        BotCommand("labreport", "Amaliy ish hisobotini tayyorlash"),
+        BotCommand("labset", "Hisobot qoralama maydonini to'ldirish"),
+    ]
     try:
-        bot.set_my_commands(buyruqlar)
+        bot.set_my_commands(umumiy_buyruqlar)
     except Exception as xato:
         logger.warning("Telegram buyruqlar menyusi yangilanmadi: xato_turi=%s", type(xato).__name__)
     try:
-        bot.set_my_commands(buyruqlar, language_code="uz")
+        bot.set_my_commands(umumiy_buyruqlar, language_code="uz")
     except Exception as xato:
         logger.warning("O'zbekcha Telegram menyusi yangilanmadi: xato_turi=%s", type(xato).__name__)
+    if not ALLOWED_USER_ID.isdigit() or int(ALLOWED_USER_ID) < 1:
+        return
+    egasi_menyusi = BotCommandScopeChat(chat_id=int(ALLOWED_USER_ID))
+    try:
+        bot.set_my_commands(egaga_xos_buyruqlar, scope=egasi_menyusi)
+    except Exception as xato:
+        logger.warning("Ega uchun Telegram menyusi yangilanmadi: xato_turi=%s", type(xato).__name__)
+    try:
+        bot.set_my_commands(egaga_xos_buyruqlar, scope=egasi_menyusi, language_code="uz")
+    except Exception as xato:
+        logger.warning("Ega uchun o'zbekcha menyu yangilanmadi: xato_turi=%s", type(xato).__name__)
 
 
 if __name__ == "__main__":

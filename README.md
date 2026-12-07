@@ -4,6 +4,8 @@ LifeOS kunlik vazifalarni Telegram bot va terminal orqali boshqaradi. Sun'iy int
 
 ## Asosiy imkoniyatlar
 
+- Universitet jadvali, akademik muddatlar va imtihon tayyorgarligini egasining shaxsiy chatida yuritish.
+
 - `/tasks`, `/add`, `/done`, `/edit` va `/del` buyruqlari orqali vazifalarni boshqarish.
 - Har bir vazifa yonidagi tugmalar orqali holatini almashtirish, tahrirlash va o'chirish.
 - Vazifani ro'yxatdagi o'rni bilan emas, o'zgarmas ID raqami bilan boshqarish.
@@ -19,6 +21,12 @@ LifeOS kunlik vazifalarni Telegram bot va terminal orqali boshqaradi. Sun'iy int
 - `/reminder on` va `/reminder off` orqali faqat bot egasiga tonggi eslatmani boshqarish.
 
 ## Telegram buyruqlari
+
+Akademik amallar faqat egasining shaxsiy chatida ishlaydi. Ular umumiy buyruqlar menyusiga qo'shilmaydi; egasiga alohida Telegram menyusi ko'rsatiladi.
+
+Akademik buyruqlar: /schedule, /deadlines, /hemis_sync, /addclass, /editclass, /delclass, /adddeadline, /editdeadline, /donedeadline, /deldeadline, /exam, /exams, /addexam, /editexam, /doneexam, /delexam, /aitogaragi, /plan, /today, /busy, /addbusy, /delbusy.
+
+Amaliy ish hisoboti buyruqlari: /labreport va /labset. Ular ham faqat egasining shaxsiy chatida ishlaydi.
 
 `/start` va `/help` amallarni uch guruhga ajratib ko'rsatadi. Telegram oynasidagi `/` menyusi bot ishga tushganda yangilanadi. Menyuni yangilash muvaffaqiyatsiz bo'lsa ham bot ishlashda davom etadi; buyruqlarni matn bilan yuborish mumkin.
 
@@ -52,7 +60,11 @@ pip install -r requirements.txt
 Copy-Item .env.example .env
 ```
 
+`requirements.txt` ichida `python-docx` kutubxonasi bor. Hisobot yaratishda rasmiy OTM Word shabloni berilmasa Times New Roman, 14 nuqta va 1,5 qator oralig'i ishlatiladi. Shablon ixtiyoriy: faylni `data/templates/` ichiga joylab, `.env` dagi `LIFEOS_LAB_REPORT_TEMPLATE` qiymatiga uning manzilini yozing.
+
 `.env` fayliga Telegram bot tokeni, Gemini API kaliti va kerakli sozlamalarni kiriting. Token yoki API kalitini suhbatga, manba kodiga yoki Git tarixiga joylamang.
+
+Sozlamalar uchun `.env.example` faylini namuna sifatida oling. `TELEGRAM_BOT_TOKEN` va `LLM_API_KEY` qiymatlarini o'zingiznikiga almashtiring, `ALLOWED_USER_ID` ga Telegram raqamingizni yozing. Ommaviy sinovda `BOT_ACCESS_MODE=public` qolishi mumkin; akademik buyruqlar baribir egasining shaxsiy chatiga cheklangan.
 
 `DAILY_AVAILABLE_MINUTES` odatiy holatda 240 daqiqa. Har bir so'rovda `/plan 180` deb boshqa vaqt berish mumkin. Qiymat 15-1440 daqiqa oralig'ida bo'lishi kerak.
 
@@ -78,6 +90,65 @@ Eski `data/tasks.json` migratsiya manbasi sifatida saqlanadi. Ilovaning kundalik
 
 Telegram bot, terminal boshqaruvi va AI rejalashtiruvchisi bir xil `LIFEOS_DB_PATH` qiymatidan foydalanadi. Sinovdan so'ng bu qiymat `data/lifeos.db` bo'lishi kerak.
 
+Akademik ma'lumotlar class_schedule, academic_deadlines va exam_prep_items jadvallarida saqlanadi. To'rtinchi migratsiya imtihon sanasi va 0–100 foizli o'zlashtirish bahosini, hamda faqat tasdiqlangan AI to'garagi konspektlari uchun ai_club_notes jadvalini qo'shadi. Birinchi ishga tushishda schema_migrations jadvali yangi sxema versiyasini qayd etadi. Migratsiya eski tasks jadvalini qayta yaratmaydi; mavjud vazifa ID raqamlari o'zgarishsiz qoladi. Akademik buyruqlarda source manbasi sukut bo'yicha manual deb belgilanadi. HEMIS bilan jonli ulanish kiritilmagan.
+
+## Universitet jadvali va muddatlar
+
+Hafta kuni 1 dan boshlanadi: 1 dushanba, 2 seshanba va 7 yakshanba. /schedule bugungi jadvalni, /schedule hafta esa bugundan boshlab kelasi 7 kun ichidagi darslarni ko'rsatadi. Darslar boshlanish vaqti bo'yicha tartiblanadi. Tugash vaqti boshlanishdan keyin bo'lishi shart; amal qilish sanalari YYYY-MM-DD shaklida beriladi.
+
+Buyruq namunalari:
+
+    /addclass 1 | 09:00-10:20 | Matematika | Ma'ruza | 204
+    /addclass 3 | 13:00-14:20 | Fizika | Amaliyot | 12 | 2027-03-01 | 2027-06-30 | Universitet jadvali
+    /editclass 12 | 1 | 10:30-11:50 | Matematika | Ma'ruza | 204
+    /delclass 12
+    /deadlines
+    /adddeadline Matematika | 1-amaliy ish | 2027-03-15 18:00
+    /editdeadline 5 | Matematika | 1-amaliy ish | 2027-03-16 18:00 | Fan dasturi
+    /donedeadline 5
+    /deldeadline 5
+    /exam
+    /addexam Matematika | 2027-03-10 | Hosila | 65
+    /editexam 3 | Matematika | 2027-03-12 | Integral | 75
+    /exams
+    /doneexam 3
+    /delexam 3
+
+Darsda xona bo'lmasa '-' yozing. Amal qilish boshlanish sanasi berilmasa, joriy Toshkent sanasi olinadi; tugash sanasi bo'lmasa, dars muddatsiz takrorlanadi. Akademik muddatda sana majburiy, soat ixtiyoriy. Yangi imtihon yozuvi formati `/addexam Fan | YYYY-MM-DD | Mavzu | 0-100` ko'rinishida. `/exams` eng yaqin imtihonni va 70 foizdan past o'zlashtirilgan mavzularni ko'rsatadi. `101` kabi qiymat rad etiladi; mavzu qayta ochilganda saqlangan foiz o'zgarmaydi. Eski imtihon yozuvlarini ko'rish uchun eski buyruq shakllari ham saqlangan.
+
+/schedule va /deadlines faqat egasining shaxsiy chatida ma'lumot qaytaradi. BOT_ACCESS_MODE public holatida qolgan buyruqlar ommaviy sinovdagidek ishlaydi; akademik ma'lumotlar boshqa Telegram foydalanuvchilariga ochilmaydi.
+
+/hemis_sync buyrug'idan keyin egasining shaxsiy chatiga LifeOS HEMIS JSON faylini yuboring. Import qo'shilgan, yangilangan va o'zgarmagan dars hamda topshiriqlar sonini ko'rsatadi. /schedule oxirgi muvaffaqiyatli import vaqtini va jonli ulanish tekshirilgan yoki o'tkazilmaganini alohida ko'rsatadi. Fayl formati, namuna va HEMIS manba tekshiruvi docs/hemis_import.md hujjatida berilgan. OTMning mahalliy eksport ustunlari hozircha tasdiqlanmagan; namunaviy JSON rasmiy HEMIS eksport formati emas.
+
+HEMIS portali yoki tarmoq uzilsa, `/schedule`, `/deadlines` va `/plan` LifeOS SQLite bazasidagi so'nggi mahalliy ma'lumotdan foydalanadi. Jadval va muddat javoblarida oxirgi muvaffaqiyatli fayl importining Toshkent vaqtidagi sanasi hamda jonli tekshiruv holati ko'rsatiladi; `/plan` ham ishlatgan jadval manbasini qaytaradi. Bu usul HEMIS bilan jonli sinxronlash degani emas. Sinovda ulanish uzilgan deb belgilanganda ham oldin import qilingan dars va muddatlar mahalliy bazada saqlanib, reja vaqt bloklariga to'siq bo'lib qoladi.
+
+## AI to'garagi
+
+`/tasks AI_Togaragi` yoki `/aitogaragi` AI to'garagi sohasidagi ochiq vazifalarni ajratib ko'rsatadi. Yangi konspekt qoralamasi uchun `/aitogaragi Neyron tarmoqlarining asoslari` kabi mavzu yuboring. AI matni qoralama sifatida ko'rsatiladi; faqat `Tasdiqlab saqlash` tugmasi bosilgandan keyin `ai_club_notes` jadvaliga yoziladi. `Bekor qilish` yoki `/cancel` qoralamani saqlamaydi. Bu buyruq faqat egasining shaxsiy chatida ishlaydi.
+
+## Amaliy ish hisoboti
+
+Eganing shaxsiy Telegram chatida `/labreport Fizika | Mayatnik davrini o'lchash` yuborib, hisobot qoralamasini boshlang. Qoralamada maqsad, bajarilgan ish, natija, kod va xulosa bo'limlarini to'ldirish uchun quyidagidan foydalaning:
+
+```text
+/labset maqsad | Mayatnik tebranish davrini o'lchash
+/labset bajarilgan_ish | 10 ta tebranish vaqti o'lchanib, o'rtacha qiymat olindi.
+/labset natija | O'lchangan davr: o'zingiz o'lchagan qiymat
+/labset kod | print('Hisoblash kodi shu yerga kiritiladi')
+/labset xulosa | O'lchovlar bo'yicha davr aniqlandi.
+```
+
+Suratlarni alohida Telegram rasm xabari sifatida yuboring. Har bir bo'lim va suratlar soni qoralamada ko'rsatiladi; kiritilmagan ma'lumot `Talaba to'ldiradi` deb qoladi. Har bir tahrirdan so'ng yangilangan qoralamani tekshiring. Faqat `Tasdiqlab Word faylini olish` tugmasini bosgandan keyin yangi `.docx` yaratiladi va shu shaxsiy chatga yuboriladi. `/cancel` qoralamani bekor qiladi. Hisobotlar `data/exports/` ichiga noyob nom bilan yoziladi va GitHub ga yuklanmaydi.
+
+## Dasturchi sinovlari
+
+Ishlab chiqish uchun pytest kutubxonasini o'rnating va sinovlarni ishga tushiring:
+
+    python -m pip install -r requirements-dev.txt
+    python -m pytest -q
+
+Akademik sinovlar vaqtinchalik SQLite fayllaridan foydalanadi. Ular data/lifeos.db fayliga, Telegram xizmatiga yoki Gemini xizmatiga ulanmaydi. Sana sinovlarida hafta kuni va sana aniq beriladi.
+
 ## Top-3 kunlik rejalashtirish
 
 Yangi vazifa qo'shganda ustuvorlik va muddatni ham ko'rsatish mumkin:
@@ -88,9 +159,13 @@ Yangi vazifa qo'shganda ustuvorlik va muddatni ham ko'rsatish mumkin:
 
 Ustuvorlik 1 eng yuqori, 2 o'rtacha, 3 pastroq. Muddat yo'q bo'lsa oxirgi maydonga `-` yozing. Mavjud vazifaning maydonlarini `/edit 14 Soha | Yangi nom | 1 | 2026-12-15` bilan o'zgartirish mumkin. Faqat nomni almashtirish uchun `/edit 14 Yangi nom`, faqat ustuvorlik uchun `/edit 14 | | 1` ishlaydi. Muddatni olib tashlash uchun `/edit 14 | | | -` yuboring.
 
-`/plan` kunlik bo'sh vaqt sozlamasini ishlatadi. Masalan, `/plan 180` shu taklif uchun 180 daqiqalik byudjet beradi. AI muddat yaqinligini hisobga oladi, bir xil muddat guruhida ustuvorlikni solishtiradi va rejalashtirilgan vaqt yig'indisini byudjetdan oshirmaydi.
+`/plan HH:MM-HH:MM` o'qish mumkin bo'lgan vaqt oralig'ini oladi. Masalan, `/plan 08:00-18:00` yoki 240 daqiqagacha bo'lgan qo'shimcha cheklov bilan `/plan 08:00-18:00 180`. Eski `/plan 180` shakli ham ishlaydi va 08:00-22:00 oralig'ini qabul qiladi. Bu buyruq universitet jadvali va shaxsiy band vaqtlarni o'qigani uchun faqat egasining shaxsiy chatida ishlaydi.
 
-AI javobi avval taklif sifatida yuboriladi. `Tasdiqlash` bosilmaguncha `daily_plans` jadvali o'zgarmaydi; `Qayta tuzish` boshqa variant beradi, u saqlanmaydi. Tasdiqlanganda bugungi reja SQLite bazasiga yoziladi; o'sha sanada avvalgi reja bo'lsa yangilanadi. Ommaviy sinovda bu jadvaldagi reja barcha foydalanuvchilar uchun umumiy.
+Rejalashtiruvchi Asia/Tashkent mahalliy sanasi uchun darslar, qo'lda kiritilgan band vaqtlar va avvalgi tasdiqlangan vazifa bloklarini so'ralgan oraliqdan ayiradi. AI faqat vazifa ID si va davomiyligini taklif qiladi; Python vazifalarni sig'adigan bo'sh oraliqlarga joylashtiradi. Masalan, 10:20-10:40 va 14:00-15:00 bo'sh bo'lsa, 30 daqiqalik vazifa 14:00 ga qo'yiladi, chunki birinchi oraliq qisqa.
+
+`/busy` bugungi darslar, qo'lda band vaqtlar va tasdiqlangan reja bloklarini ko'rsatadi. `/addbusy YYYY-MM-DD | HH:MM-HH:MM | Nomi` band vaqt kiritadi, `/delbusy ID` uni o'chiradi. Kiritishda dars yoki mavjud blok bilan kesishuv bo'lsa saqlash rad etiladi.
+
+AI javobi avval tasdiqlanmagan taklif sifatida yuboriladi. `Tasdiqlash` bosilmaguncha `daily_plans` va `daily_plan_blocks` o'zgarmaydi; `Qayta tuzish` boshqa variant beradi, u saqlanmaydi. Tasdiqlashdan oldin dars va band vaqtlar qayta o'qiladi. Jadval o'zgargan bo'lsa, yangi soatlar ko'rsatilib, qayta tasdiqlash so'raladi. Hech bir vazifa sig'masa yoki kun to'liq band bo'lsa reja saqlanmaydi. `Tasdiqlash` vaqt matni va alohida bloklarni bitta SQLite tranzaksiyasida yozadi; `/today` tasdiqlangan vazifalarni boshlanish va tugash soatlari bilan ko'rsatadi.
 
 ## Haftalik tahlil
 
@@ -108,7 +183,15 @@ AI xulosasida bazadagi faktlar, foydalanuvchi javoblari va kelasi hafta taklifla
 
 ## Tonggi eslatmalar
 
-`.env` faylida `REMINDER_TIME=08:00` va `TIMEZONE=Asia/Tashkent` sozlamalari ishlatiladi. Windows vaqt mintaqasi ham Toshkentga mos bo'lishi kerak. Bot egasi Telegram'da `/reminder on` bilan eslatmani yoqadi, `/reminder off` bilan o'chiradi; `/reminder` holatni ko'rsatadi. Eslatma ommaviy bot foydalanuvchilariga yuborilmaydi. `.env` qiymatini o'zgartirgandan so'ng botni qayta ishga tushiring va yangi vaqt uchun Windows vazifasini qayta o'rnating.
+`.env` faylida `REMINDER_TIME=08:00` va `TIMEZONE=Asia/Tashkent` sozlamalari ishlatiladi. Windows vaqt mintaqasi ham Toshkentga mos bo'lishi kerak. Bot egasi Telegram'da `/reminder on` bilan eslatmani yoqadi, `/reminder off` bilan o'chiradi; `/reminder` holatni ko'rsatadi. Eslatma bugungi darslarni hamda kelasi 72 soat ichidagi ochiq va muddati o'tmagan akademik topshiriqlarni ko'rsatadi. Tugatilgan va muddati o'tgan topshiriqlar chiqarilmaydi. Muddat vaqti bo'lmasa, faqat sana ko'rsatiladi; ichki hisobda shu kunning 23:59:59 vaqti ishlatiladi. 24 soatdan kam qolganda "Tezis rejasini tayyorlash" tugmasi chiqadi. Tugmani bosishda ega, topshiriq holati va 24 soatlik chegara qayta tekshiriladi. Eslatma ommaviy bot foydalanuvchilariga yuborilmaydi. `.env` qiymatini o'zgartirgandan so'ng botni qayta ishga tushiring va yangi vaqt uchun Windows vazifasini qayta o'rnating.
+
+Xabarni Telegram'ga yubormasdan tayyorlash uchun PowerShell'da quyidagini ishga tushiring:
+
+```powershell
+python daily_reminder.py --dry-run
+```
+
+Quruq sinov xabar matni va ko'rinadigan tugmalarni chiqaradi. Token talab qilinmaydi; Telegram'ga yuborish, `reminder_log` ga yozish va kunlik yuborish urinishini band qilish bajarilmaydi. Shu sabab sinovni bir kunda bir necha marta takrorlash mumkin.
 
 Har kuni belgilangan vaqtda ishga tushishi uchun `.venv` va `.env` tayyor bo'lgach PowerShell'da bir marta bajaring:
 
@@ -133,10 +216,22 @@ Vazifa foydalanuvchi tizimga kirganida ishga tushadi. Belgilangan vaqtda tizimga
 Zaxirani alohida sinov fayliga tiklash:
 
 ```powershell
-python backup_database.py --restore data/backups/lifeos_YYYY-MM-DD.db --to data/lifeos_restore_test.db
+$zaxira = Get-ChildItem .\data\backups\lifeos_*.db | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$tiklash = Join-Path (Get-Location) ("data\lifeos_restore_" + (Get-Date -Format "yyyyMMdd_HHmmss") + ".db")
+python backup_database.py --restore $zaxira.FullName --to $tiklash
 ```
 
 Tiklash buyrug'i asosiy `data/lifeos.db` faylini bevosita almashtirishga ruxsat bermaydi. Tiklangan nusxani tekshirib bo'lgach, sinov faylini qo'lda olib tashlash mumkin. Asosiy bazani tiklash zarur bo'lsa, avval xizmatni to'xtatib, sinov nusxasini tekshiring va keyin alohida qo'lda ko'chiring.
+
+2026-12-08 kuni amalda bajarilgan tiklash buyrug'i:
+
+```powershell
+python backup_database.py --restore "C:\Users\Baxtiyor\OneDrive\Desktop\LifeOS\data\backups\lifeos_2026-12-08.db" --to "C:\Users\Baxtiyor\OneDrive\Desktop\LifeOS\data\lifeos_restore_test_20261208.db"
+```
+
+Tiklangan nusxadagi dars va muddatlarni tekshirish uchun nusxani vaqtincha `LIFEOS_DB_PATH` sifatida tanlang, botni ishga tushiring va `/schedule`, `/deadlines` buyruqlarini yuboring. So'ng sozlamani olib tashlab, asosiy bazaga qayting.
+
+W05-L07 tekshiruv sanasi, sinov natijalari va tashqi ulanishlar holati [v1.2 reliz qaydida](docs/release_v1_2.md) yuritiladi. Egasining jonli Telegram oqimi yakunlanmaguncha reliz qaydi yakuniy deb belgilanmaydi.
 
 
 ## 5-hafta yo'nalishi

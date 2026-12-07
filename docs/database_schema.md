@@ -1,6 +1,6 @@
 # LifeOS ma'lumotlar bazasi tuzilmasi
 
-Ushbu hujjat LifeOS ning SQLite sxemasi va ma'lumotlar qatlami qoidalarini belgilaydi. Unda vazifalar, kunlik qaydlar va kunlik rejalar uchun jadvallar, ustunlar hamda JSON dan ko'chirish xaritasi berilgan. Eski `data/tasks.json` manba nusxasi saqlanadi; kundalik vazifa amallari `data/lifeos.db` bazasida bajariladi.
+Ushbu hujjat LifeOS ning SQLite sxemasi va ma'lumotlar qatlami qoidalarini belgilaydi. Unda vazifalar, kunlik qaydlar, vaqt bloklari va kunlik rejalar uchun jadvallar, ustunlar hamda JSON dan ko'chirish xaritasi berilgan. Eski `data/tasks.json` manba nusxasi saqlanadi; kundalik vazifa amallari `data/lifeos.db` bazasida bajariladi. Universitet jadvali, HEMIS importi, vaqt bloklari va imtihon tayyorgarligi hamda AI to'garagi qaydlari uchun 1–4-versiya migratsiyalari ishlatiladi.
 
 ## Umumiy qoidalar
 
@@ -21,6 +21,11 @@ Ushbu hujjat LifeOS ning SQLite sxemasi va ma'lumotlar qatlami qoidalarini belgi
 | `connection_manager(db_path)` | Baza ulanishini ochadi, tranzaksiyani yakunlaydi va ulanishni yopadi. | `with` ichida ishlatiladigan ulanish. |
 | `initialize_database(db_path)` | Jadvallar va indeksni ular yo'q bo'lsa yaratadi. | Hech narsa qaytarmaydi. |
 | `get_daily_plan(plan_date, db_path)` | Sana bo'yicha tasdiqlangan kunlik rejani oladi. | Reja lug'ati yoki `None`. |
+| `get_daily_plan_blocks(plan_date, db_path)` | Tasdiqlangan rejaning vaqt bloklarini oladi. | Boshlanish vaqti bo'yicha tartiblangan bloklar. |
+| `get_busy_intervals(busy_date, db_path)` | Sana uchun darslar, qo'lda band vaqtlar va tasdiqlangan bloklarni oladi. | To'siqlar ro'yxati. |
+| `add_busy_interval(busy_date, start_time, end_time, title, db_path)` | Dars yoki boshqa blok bilan kesishmaydigan band vaqtni qo'shadi. | Yangi band vaqt lug'ati. |
+| `delete_busy_interval(interval_id, db_path)` | Qo'lda kiritilgan band vaqtni ID bilan o'chiradi. | O'chirilgan qator yoki `None`. |
+| `save_daily_plan_with_blocks(content, model, plan_date, blocks, db_path)` | Jadvalni qayta tekshirib, reja matni va vaqt bloklarini bitta tranzaksiyada saqlaydi. | Saqlangan reja lug'ati; kesishuvda `ScheduleConflictError`. |
 | `get_weekly_review_data(end_date, days, db_path)` | Toshkent sanalari bo'yicha bajarilgan va kutilayotgan vazifalar, rejalar, qaydlar hamda progressni yig'adi. | Faktlar lug'ati. |
 | `get_weekly_review(week_start, week_end, db_path)` | Sana oralig'i uchun haftalik tahlilni oladi. | Tahlil lug'ati yoki `None`. |
 | `save_weekly_review_draft(week_start, week_end, answers, ai_summary, db_path)` | Tahlilni tasdiqlanmagan qoralama sifatida saqlaydi yoki yangilaydi. | Qoralama lug'ati. |
@@ -29,9 +34,9 @@ Ushbu hujjat LifeOS ning SQLite sxemasi va ma'lumotlar qatlami qoidalarini belgi
 | `get_daily_note(note_date, db_path)` | Sana bo'yicha kun yakuni qaydini oladi. | Qayd lug'ati yoki `None`. |
 | `get_daily_notes(start_date, end_date, db_path)` | Sana oralig'idagi qaydlarni oladi; haftalik tahlil uchun ishlatiladi. | Sana tartibidagi qaydlar ro'yxati. |
 | `save_daily_note(content, note_date, db_path)` | Kunlik qaydni saqlaydi yoki shu sana uchun yangilaydi. | Saqlangan qayd lug'ati. |
-| `save_daily_plan(content, model, plan_date, db_path)` | Foydalanuvchi tasdiqlagan rejani saqlaydi yoki shu sana rejasini yangilaydi. | Saqlangan reja lug'ati. |
+| `save_daily_plan(content, model, plan_date, db_path)` | Vaqt bloksiz eski reja yozuvlarini saqlash uyumluligi. | Saqlangan reja lug'ati. |
 | `add_task(title, domain, priority, deadline, db_path)` | Takrorlanmagan vazifani qo'shadi. | Yangi vazifa maydonlari lug'ati. |
-| `get_tasks(status, db_path)` | Barcha vazifalarni yoki berilgan holatdagilarni oladi. | Vazifalar lug'atlari ro'yxati. |
+| `get_tasks(status, db_path, domain)` | Barcha vazifalarni yoki holat va soha bo'yicha filtrlangan vazifalarni oladi. | Vazifalar lug'atlari ro'yxati. |
 | `get_task_progress(db_path)` | Barcha, bajarilgan va bajarilmagan vazifalar sonini hamda foizini hisoblaydi. | `total`, `done`, `pending`, `percent` maydonli lug'at. |
 | `get_task(task_id, db_path)` | Doimiy ID bo'yicha bitta vazifani oladi. | Vazifa lug'ati yoki `None`. |
 | `complete_task(task_id, db_path)` | Vazifani bajarildi deb belgilaydi. | Yangilangan vazifa yoki `None`. |
@@ -132,7 +137,7 @@ CREATE TABLE IF NOT EXISTS daily_notes (
 
 ## `daily_plans` jadvali
 
-Har bir mahalliy sana uchun bitta joriy kunlik reja saqlanadi. Shu kun uchun reja qayta tuzilsa, mavjud qatorning matni va model nomi yangilanadi; yaratilgan vaqt saqlanib qoladi.
+Har bir mahalliy sana uchun bitta kunlik reja yozuvi saqlanadi. Yangi tasdiqlangan vaqt bloklari mavjud reja matniga qo'shiladi; yaratilgan vaqt saqlanib qoladi.
 
 ```sql
 CREATE TABLE IF NOT EXISTS daily_plans (
@@ -152,10 +157,42 @@ CREATE TABLE IF NOT EXISTS daily_plans (
 | --- | --- | --- |
 | `id` | `INTEGER PRIMARY KEY AUTOINCREMENT` | Rejaning o'zgarmas, avtomatik beriladigan raqami. |
 | `plan_date` | `TEXT NOT NULL UNIQUE` | Reja tegishli bo'lgan Toshkent mahalliy sanasi. Har sanaga bitta joriy reja. |
-| `content` | `TEXT NOT NULL` | AI tuzgan yoki foydalanuvchi saqlagan reja matni. Bo'sh matn qabul qilinmaydi. |
+| `content` | `TEXT NOT NULL` | Tasdiqlangan reja matni va vaqt oralig'i. Yangi tasdiqlar avvalgi matnga qo'shiladi. |
 | `model` | `TEXT`, bo'sh bo'lishi mumkin | Reja AI bilan tuzilgan bo'lsa ishlatilgan model nomi. Qo'lda yozilgan rejada `NULL`. |
 | `created_at` | `TEXT NOT NULL` | Reja ilk yaratilgan UTC vaqt. Qayta tuzilganda o'zgarmaydi. |
 | `updated_at` | `TEXT NOT NULL` | Reja oxirgi marta yangilangan UTC vaqt. Ilova har yangilashda bu maydonni o'zgartiradi. |
+
+## `busy_intervals` va `daily_plan_blocks` jadvallari
+
+`busy_intervals` foydalanuvchi kiritgan darsdan tashqari band vaqtlarni saqlaydi. Sana Toshkent mahalliy sanasi, soatlar esa shu sananing mahalliy `HH:MM` qiymatlaridir. Bir band vaqtning tugashi boshlanishidan keyin bo'lishi shart. Qo'shish amali mavjud darslar, reja bloklari va boshqa band vaqtlar bilan kesishuvni rad etadi.
+
+`daily_plan_blocks` har bir tasdiqlangan vazifaning doimiy ID sini, nom nusxasini, boshlanish/tugash vaqtini va davomiyligini saqlaydi. Vazifa keyin o'chirilsa, `task_id` `NULL` bo'ladi, nom nusxasi esa tarixiy reja uchun qoladi. Bir kun uchun bir nechta taklif tasdiqlansa, yangi bloklar avvalgi bloklarni o'chirmasdan qo'shiladi.
+
+```sql
+CREATE TABLE IF NOT EXISTS busy_intervals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    busy_date TEXT NOT NULL,
+    start_time TEXT NOT NULL,
+    end_time TEXT NOT NULL,
+    title TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    CHECK (start_time < end_time)
+);
+
+CREATE TABLE IF NOT EXISTS daily_plan_blocks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    daily_plan_id INTEGER NOT NULL REFERENCES daily_plans(id) ON DELETE CASCADE,
+    task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
+    task_title TEXT NOT NULL,
+    start_time TEXT NOT NULL,
+    end_time TEXT NOT NULL,
+    duration_minutes INTEGER NOT NULL CHECK (duration_minutes BETWEEN 1 AND 1440),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    CHECK (start_time < end_time)
+);
+```
+
+Reja tuzishda `class_schedule`, `busy_intervals` va shu sanada tasdiqlangan `daily_plan_blocks` birgalikda band vaqt hisoblanadi. Vaqt oralig'i ulardan ayiriladi va vazifalar sig'adigan eng erta bo'sh oraliqqa joylashtiriladi. Tasdiqlashda shu hisob qayta bajariladi. `save_daily_plan_with_blocks` yozish tranzaksiyasi ichida dars va band vaqtlarni yana tekshiradi; kesishuv topilsa reja ham, bloklar ham saqlanmaydi.
 
 ## `weekly_reviews` jadvali
 
@@ -205,6 +242,125 @@ JSON dan SQLite ga ko'chirish skripti bu jadvaldan migratsiyani qayta-qayta ishg
 | `migrated_at` | `TEXT NOT NULL` | Migratsiya qaydi yozilgan UTC vaqt. |
 
 Bu jadval migratsiya skriptida `CREATE TABLE IF NOT EXISTS` bilan yaratiladi. Vazifalar va migratsiya qaydi bitta tranzaksiyada saqlanadi; xato bo'lsa, ikkalasi ham qaytariladi.
+
+## Akademik ma'lumotlar
+
+Universitet jadvali va topshiriq muddatlari birinchi migratsiyada, HEMIS import kalitlari hamda sinxronlash holati ikkinchi migratsiyada, band vaqt va kunlik reja bloklari uchinchi migratsiyada qo'shiladi. To'rtinchi migratsiya imtihon sanasi va 0–100 oralig'idagi o'zlashtirish bahosini hamda `ai_club_notes` jadvalini qo'shadi. Eski imtihon yozuvlaridagi `target_date` qiymati `exam_date` ga ko'chiriladi; avvalgi yozuvlarda o'zlashtirish bahosi noma'lum bo'lgani uchun 0 qilib belgilanadi. `schema_migrations` jadvali qo'llangan versiya raqamini saqlaydi. Migratsiya takroran ishga tushirilsa yangi yozuvlarni ko'paytirmaydi. Eski `tasks` jadvali qayta tuzilmaydi; uning mavjud ID raqamlari saqlanadi. Barcha qo'shish, o'qish, tahrirlash, bajarish va o'chirish amallari `database.py` orqali bajariladi.
+
+### class_schedule
+
+Har bir qator hafta kunida takrorlanadigan bitta darsni ifodalaydi. Hafta kuni ISO usulida saqlanadi: 1 dushanba, 7 yakshanba.
+
+| Ustun | Turi va qoida | Vazifasi |
+| --- | --- | --- |
+| id | INTEGER PRIMARY KEY AUTOINCREMENT | Darsning o'zgarmas ID raqami. |
+| weekday | INTEGER NOT NULL, 1 dan 7 gacha | Dars o'tiladigan hafta kuni. |
+| start_time, end_time | TEXT NOT NULL, HH:MM | Dars boshlanishi va tugashi. Tugash vaqti boshlanishdan keyin bo'lishi shart. |
+| subject | TEXT NOT NULL | Fan nomi; bo'sh matn qabul qilinmaydi. |
+| lesson_type | TEXT NOT NULL | Ma'ruza, amaliyot yoki boshqa dars turi. |
+| room | TEXT, NULL bo'lishi mumkin | Xona raqami yoki joyi. |
+| valid_from | TEXT NOT NULL, YYYY-MM-DD | Jadval yozuvi amal qila boshlaydigan Toshkent sanasi. |
+| valid_until | TEXT, NULL bo'lishi mumkin | Amal qilishning oxirgi sanasi; NULL bo'lsa muddatsiz. |
+| source | TEXT NOT NULL | Ma'lumot manbasi; qo'lda kiritilganda manual. |
+| created_at | TEXT NOT NULL | Yozuv yaratilgan UTC vaqt. |
+| source_key | TEXT, NULL bo'lishi mumkin | Import manbasining o'zgarmas kaliti. Qo'lda kiritilgan darsda NULL. |
+| source_record_key | TEXT, NULL bo'lishi mumkin | Shu manbadagi tashqi ID yoki identity maydonlaridan olingan barmoq izi. |
+
+Hafta kuni, vaqt oralig'i, sana oralig'i va majburiy matnlar ilova qatlamida tekshiriladi. get_class_schedule sana ichidagi darslarni boshlanish vaqti, tugash vaqti va ID bo'yicha tartiblab qaytaradi.
+
+### academic_deadlines
+
+| Ustun | Turi va qoida | Vazifasi |
+| --- | --- | --- |
+| id | INTEGER PRIMARY KEY AUTOINCREMENT | Muddatning o'zgarmas ID raqami. |
+| subject | TEXT NOT NULL | Fan nomi. |
+| title | TEXT NOT NULL | Topshiriq yoki nazorat ishi nomi. |
+| due_date | TEXT NOT NULL, YYYY-MM-DD | Topshiriqning mahalliy tugash sanasi. |
+| due_time | TEXT, NULL yoki HH:MM | Ixtiyoriy tugash vaqti. |
+| status | TEXT NOT NULL, pending yoki done | Bajarilish holati. |
+| source | TEXT NOT NULL | Kiritilgan ma'lumot manbasi. |
+| created_at | TEXT NOT NULL | Yaratilgan UTC vaqt. |
+| completed_at | TEXT, NULL bo'lishi mumkin | Bajarilgan vaqt; pending holatida NULL. |
+| source_key | TEXT, NULL bo'lishi mumkin | Import manbasining o'zgarmas kaliti. Qo'lda kiritilgan muddatda NULL. |
+| source_record_key | TEXT, NULL bo'lishi mumkin | Shu manbadagi tashqi ID yoki identity maydonlaridan olingan barmoq izi. |
+
+Muddat sanasi haqiqiy kalendar sana bo'lishi kerak. Ochiq muddatlar sana va soat bo'yicha tartiblanadi.
+
+### exam_prep_items
+
+| Ustun | Turi va qoida | Vazifasi |
+| --- | --- | --- |
+| id | INTEGER PRIMARY KEY AUTOINCREMENT | Tayyorlanish yozuvining o'zgarmas ID raqami. |
+| subject | TEXT NOT NULL | Fan nomi. |
+| topic | TEXT NOT NULL | Tayyorlanish mavzusi. |
+| target_date | TEXT, NULL yoki YYYY-MM-DD | Rejalashtirilgan tayyorlanish sanasi. |
+| exam_date | TEXT, NULL yoki YYYY-MM-DD | Imtihon sanasi; yangi buyruqlarda `target_date` bilan bir xil qiymat saqlanadi. |
+| mastery_score | INTEGER NOT NULL, 0 dan 100 gacha | Talabaning mavzuni o'zlashtirish bahosi; boshqa maydon tahrirlanganda saqlanib qoladi. |
+| planned_minutes | INTEGER NOT NULL, 1 dan 1440 gacha | Ajratiladigan daqiqa. |
+| academic_deadline_id | INTEGER, ixtiyoriy tashqi kalit | academic_deadlines.id bilan bog'lanadi; muddat o'chirilsa NULL bo'ladi. |
+| status | TEXT NOT NULL, pending yoki done | Tayyorlanish holati. |
+| notes | TEXT, NULL bo'lishi mumkin | Qo'shimcha izoh. |
+| created_at | TEXT NOT NULL | Yaratilgan UTC vaqt. |
+| completed_at | TEXT, NULL bo'lishi mumkin | Bajarilgan vaqt. |
+
+Imtihon sanalari bo'yicha `exam_date, status, id` indeksi mavjud. `mastery_score` Python qatlami va SQLite `CHECK` qoidasi bilan 0–100 oralig'ida tekshiriladi.
+
+### ai_club_notes
+
+AI to'garagida yaratilgan konspekt faqat foydalanuvchi Telegram tugmasi bilan tasdiqlagandan keyin ushbu jadvalga yoziladi. Tasdiqlanmagan qoralama bazaga kiritilmaydi.
+
+| Ustun | Turi va qoida | Vazifasi |
+| --- | --- | --- |
+| id | INTEGER PRIMARY KEY AUTOINCREMENT | Konspektning o'zgarmas ID raqami. |
+| topic | TEXT NOT NULL, bo'sh bo'lmaydi | Konspekt mavzusi. |
+| content | TEXT NOT NULL, bo'sh bo'lmaydi | Tasdiqlangan konspekt matni. |
+| created_at | TEXT NOT NULL | Saqlangan UTC vaqt. |
+
+### Akademik ma'lumotlar qatlami
+
+| Funksiya | Vazifasi |
+| --- | --- |
+| add_class_schedule, get_class_schedule, get_class_schedule_item | Dars qo'shish, sana bo'yicha tartibli ro'yxat olish va ID bo'yicha o'qish. |
+| update_class_schedule, delete_class_schedule | Darsni tahrirlash yoki o'chirish. |
+| add_academic_deadline, get_academic_deadlines, get_academic_deadline | Muddat qo'shish va ID yoki filtrlar bilan olish. |
+| update_academic_deadline, complete_academic_deadline, delete_academic_deadline | Muddatni tahrirlash, bajarish yoki o'chirish. |
+| add_exam_prep_item, get_exam_prep_items | Imtihon sanasi va 0–100 o'zlashtirish bahosi bilan tayyorgarlik yozuvi qo'shish va ro'yxat olish. |
+| update_exam_prep_item, complete_exam_prep_item, delete_exam_prep_item | Tayyorlanish yozuvini tahrirlash, bajarish yoki o'chirish; baho boshqa maydon tahrirlanganda saqlanadi. |
+| add_ai_club_note, get_ai_club_notes | Foydalanuvchi tasdiqlagan AI to'garagi konspektini saqlash va olish. |
+| import_academic_records | Tekshirilgan dars va topshiriqlarni manba kaliti bilan qo'shish yoki yangilash; natija sonlari va oxirgi sinxron vaqtini bir tranzaksiyada yozish. |
+| get_latest_academic_sync | Eng oxirgi muvaffaqiyatli importni va jonli ulanish holatini olish. |
+
+Qiymatlar faqat parametrli SQL so'rovlari orqali uzatiladi. Yozuv amallari tranzaksiya ichida bajariladi. Har bir jadval o'zgarmas ID ishlatadi; ro'yxat tartibi o'zgarsa ham ID o'zgarmaydi. Akademik buyruqlar Telegram'da faqat egasining shaxsiy chatiga ochiq.
+
+### schema_migrations jadvali
+
+Sxema migratsiyasi qo'llangan versiyani bir marta qayd etadi. Har bir versiya uchun yagona qator bor; shu versiyadagi barcha sxema o'zgarishlari va migratsiya qaydi tranzaksiya ichida bajariladi.
+
+| Ustun | Turi va qoida | Vazifasi |
+| --- | --- | --- |
+| version | INTEGER PRIMARY KEY | Migratsiyaning o'zgarmas versiya raqami. |
+| name | TEXT NOT NULL | Migratsiya nomi. |
+| applied_at | TEXT NOT NULL | Qo'llangan UTC vaqt. |
+
+### academic_sync_state jadvali
+
+Har bir manba keyi uchun oxirgi muvaffaqiyatli import va uning natijalari saqlanadi. Holat qatori akademik yozuvlarni qo'shish yoki yangilash bilan bitta tranzaksiyada yoziladi; import xato bersa, oldingi holat saqlanadi.
+
+| Ustun | Turi va qoida | Vazifasi |
+| --- | --- | --- |
+| source_key | TEXT PRIMARY KEY | OTM eksport manbasining o'zgarmas kaliti. |
+| source_name | TEXT NOT NULL | Foydalanuvchiga ko'rsatiladigan manba nomi. |
+| source_format | TEXT NOT NULL | Import faylining nomi va versiyasi. |
+| live_check_status | TEXT NOT NULL | not_tested, verified yoki failed qiymatlari; namunaviy fayl not_tested bo'ladi. |
+| last_success_at | TEXT NOT NULL | Oxirgi muvaffaqiyatli import vaqti UTC da. |
+| schedule_added | INTEGER NOT NULL | Importda qo'shilgan darslar soni. |
+| schedule_updated | INTEGER NOT NULL | Importda o'zgartirilgan darslar soni. |
+| schedule_unchanged | INTEGER NOT NULL | Oldingi qiymatiga teng qolgan darslar soni. |
+| deadlines_added | INTEGER NOT NULL | Importda qo'shilgan topshiriqlar soni. |
+| deadlines_updated | INTEGER NOT NULL | Importda o'zgartirilgan topshiriqlar soni. |
+| deadlines_unchanged | INTEGER NOT NULL | Oldingi qiymatiga teng qolgan topshiriqlar soni. |
+
+Sinxronlangan jadval va muddatlarda source_key hamda source_record_key juftligiga qisman yagona indeks bor. Qo'lda kiritilgan yozuvlarda bu ikki maydon NULL bo'lib qoladi. Dublikatni tekshirish manba ichida bajariladi; tashqi manbalar bir xil identifikator ishlatsa ham o'zaro to'qnashmaydi.
 
 ## Tonggi eslatma jadvallari
 

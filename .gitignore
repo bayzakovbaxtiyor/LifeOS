@@ -23,6 +23,8 @@ Thumbs.db
 *.db-wal
 *.db-shm
 data/backups/
+data/exports/
+data/templates/*.docx
 data/*backup*
 data/*.db
 data/*.db-journal

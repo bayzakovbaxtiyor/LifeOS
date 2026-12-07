@@ -1,0 +1,56 @@
+{
+  "format": "lifeos-hemis-json",
+  "version": 1,
+  "source": {
+    "key": "demo-otm",
+    "name": "Faqat sinov uchun namunaviy OTM"
+  },
+  "schedule": [
+    {
+      "identity": {
+        "course_code": "MAT-101",
+        "group_code": "241-23",
+        "lesson_code": "1",
+        "semester_code": "2026-1"
+      },
+      "weekday": 1,
+      "start_time": "09:00",
+      "end_time": "10:20",
+      "subject": "Oliy matematika",
+      "lesson_type": "Ma'ruza",
+      "room": "204",
+      "valid_from": "2026-09-01",
+      "valid_until": "2027-01-31"
+    },
+    {
+      "external_id": "DEMO-SCHED-002",
+      "weekday": 3,
+      "start_time": "13:00",
+      "end_time": "14:20",
+      "subject": "Fizika",
+      "lesson_type": "Amaliyot",
+      "room": "12",
+      "valid_from": "2026-09-01",
+      "valid_until": "2027-01-31"
+    }
+  ],
+  "deadlines": [
+    {
+      "identity": {
+        "course_code": "MAT-101",
+        "assignment_code": "AMALIY-01"
+      },
+      "subject": "Oliy matematika",
+      "title": "1-amaliy ish",
+      "due_date": "2026-12-20",
+      "due_time": "18:00"
+    },
+    {
+      "external_id": "DEMO-DEADLINE-002",
+      "subject": "Fizika",
+      "title": "Laboratoriya hisoboti",
+      "due_date": "2026-12-22",
+      "due_time": null
+    }
+  ]
+}
