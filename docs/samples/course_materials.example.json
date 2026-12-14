@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "materials": [
+    {
+      "material_id": "src16-kurs-misol-modul1-dars1",
+      "source_code": "SRC-16",
+      "course_name": "Kurs nomini kiriting",
+      "module_name": "Modul 1",
+      "lesson_number": 1,
+      "lesson_title": "Birinchi dars nomi",
+      "lesson_summary": "Egasi tekshirgan qisqa dars izohi.",
+      "material_type": "pdf",
+      "local_path": "SRC-16/kurs/modul-01/dars-01.pdf",
+      "original_source": "Kurs egasi taqdim etgan mahalliy fayl",
+      "permission_status": "unknown",
+      "permission_source": "",
+      "acquisition_method": null
+    },
+    {
+      "material_id": "src16-kurs-misol-modul1-dars2",
+      "source_code": "SRC-16",
+      "course_name": "Kurs nomini kiriting",
+      "module_name": "Modul 1",
+      "lesson_number": 2,
+      "lesson_title": "Ikkinchi dars nomi",
+      "lesson_summary": "Egasi tekshirgan qisqa dars izohi.",
+      "material_type": "pdf",
+      "local_path": "SRC-16/kurs/modul-01/dars-02.pdf",
+      "original_source": "Kurs egasi taqdim etgan mahalliy fayl",
+      "permission_status": "unknown",
+      "permission_source": "",
+      "acquisition_method": null
+    }
+  ]
+}

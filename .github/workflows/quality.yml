@@ -1,0 +1,44 @@
+name: Kod sifati va xavfsizlik
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Manba kodini olish
+        uses: actions/checkout@v6
+
+      - name: Python 3.11 ni sozlash
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Loyiha va tekshiruv vositalarini o'rnatish
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+
+      - name: Ruff qoidalarini tekshirish
+        run: ruff check .
+
+      - name: Bandit manba kodini tekshirish
+        run: bandit -r . -c pyproject.toml
+
+      - name: Bog'liqliklarni zaifliklar bo'yicha tekshirish
+        run: pip-audit -r requirements-dev.txt
+
+      - name: Avtomatik sinovlar
+        run: python -m pytest -q

@@ -17,14 +17,20 @@ LifeOS kunlik vazifalarni Telegram bot va terminal orqali boshqaradi. Sun'iy int
 - Rejani tasdiqlash yoki boshqa variant so'rash; tasdiqlanmagan taklif bazaga yozilmaydi.
 - `/progress` orqali bazadagi bajarilgan va jami vazifalardan hisoblangan haqiqiy progressni ko'rish.
 - `/note` orqali kun yakuni qaydini, to'siqlarni, g'oyalarni va bajarilmagan vazifalar sabablarini saqlash.
-- `/review` orqali oxirgi 7 kunni besh savol asosida ko'rib chiqish, AI xulosasini tekshirish va tasdiqlash.
+- `/review` orqali oxirgi 7 kunni besh savol asosida ko'rib chiqish, AI xulosasini tekshirish va tasdiqlash. `/review YYYY-MM-DD` saqlangan haftalik tahlilni o'sha tugash sanasi bilan qayta ochadi.
 - `/reminder on` va `/reminder off` orqali faqat bot egasiga tonggi eslatmani boshqarish.
+- `/task_topic ID` orqali egaga tegishli vazifa uchun bitta forum topigi ochish va `/done ID` dan keyin tasdiq bilan yopish.
+- `/learn` orqali tasdiqlanadigan bilim yozuvi tayyorlash, `/brain` orqali manbasi va bog'langan tushunchalari bilan izlash.
+- `/tools` orqali vositalar reestrini va o'rnatish, Windows sinovi hamda LifeOS aloqasi dalillarini ko'rish.
+- `/trade_log` va `/trade_stats` orqali faqat demo yoki backtest o'quv mashqlarini egaga xos jurnalda yuritish.
 
 ## Telegram buyruqlari
 
 Akademik amallar faqat egasining shaxsiy chatida ishlaydi. Ular umumiy buyruqlar menyusiga qo'shilmaydi; egasiga alohida Telegram menyusi ko'rsatiladi.
 
 Akademik buyruqlar: /schedule, /deadlines, /hemis_sync, /addclass, /editclass, /delclass, /adddeadline, /editdeadline, /donedeadline, /deldeadline, /exam, /exams, /addexam, /editexam, /doneexam, /delexam, /aitogaragi, /plan, /today, /busy, /addbusy, /delbusy.
+
+Savdo o'quv jurnali buyruqlari: /trade_log va /trade_stats. Ular ommaviy bot rejimida ham faqat egasining shaxsiy chatida ishlaydi.
 
 Amaliy ish hisoboti buyruqlari: /labreport va /labset. Ular ham faqat egasining shaxsiy chatida ishlaydi.
 
@@ -34,7 +40,168 @@ Amaliy ish hisoboti buyruqlari: /labreport va /labset. Ular ham faqat egasining 
 2. **Kunlik reja va eslatma:** `/plan`, `/today`, `/reminder`. `/today` faqat tasdiqlangan bugungi rejani ko'rsatadi.
 3. **Kun yakuni va haftalik tahlil:** `/note`, `/review`, `/cancel`. `/note` va `/review` faqat egasining shaxsiy chatida ishlaydi. `/cancel` davom etayotgan savol-javobni yoki haftalik tahlil qoralamasini bekor qiladi.
 
-Bot shaxsiy chatda topik raqamlaridan foydalanmaydi; `message_thread_id` faqat forum guruhlarida kerak bo'ladi. Alohida forum guruhi ochilgandagina vazifa yoki loyihalar bo'yicha topiklar ulanishi mumkin.
+Shaxsiy chatdagi buyruqlar va tugmalar shaxsiy chat qoidalarini saqlaydi. Forum guruhida ular bazadagi shaxsiy vazifalarni ochmaydi; faqat egasi ruxsat bergan guruhdagi faol bog'langan fan topiklariga umumiy qabul javobi qaytariladi.
+
+## Forum guruhi va fan topiklari
+
+Telegram'da alohida forum superguruhi yarating va mavzularni yoqing. Botga shu guruhda topik xabarlarini ko'rish hamda topiklarni boshqarish huquqini bering. BotFather maxfiylik sozlamasini o'chirish talab qilinmaydi.
+
+1. Egasining Telegram ID raqami `.env` dagi `ALLOWED_USER_ID` qiymatida musbat son bo'lib tursin.
+2. Botni forum guruhiga qo'shing. Dastlab istalgan topik ichida egasi `/forumid` buyrug'ini qo'lda yuborsin. Bot forum ID raqamini shu topikda qaytaradi; menyuda forum buyruqlari ID sozlanib bot qayta ishga tushgach ko'rinadi.
+3. `.env` dagi `ALLOWED_FORUM_CHAT_ID` qiymatiga shu manfiy ID raqamini yozib botni qayta ishga tushiring. ID sozlanmaguncha forumdagi topik amallari ishlamaydi.
+4. `Matematika` topigida `/topic_bind Matematika` yuboring. Bog'lashni faqat `ALLOWED_USER_ID` egasi, sozlangan forum guruhining haqiqiy topigi ichida bajara oladi.
+5. Shu topikka oddiy matn yuboring. Qisqa qabul javobi `message_thread_id` orqali aynan o'sha topikka yuboriladi. Boshqa fan topigiga boshqa javob yo'naltiriladi.
+6. Bog'lanishni bekor qilish uchun shu topikda `/topic_unbind` yuboring. Qator bazada qoladi, ammo javob qaytmaydi.
+
+`telegram_topics` jadvali `(chat_id, thread_id)` juftligini yagona saqlaydi. Fan nomi, topik turi, faol holat va bog'lagan egasining ID raqami qayd qilinadi. Boshqa foydalanuvchi, boshqa guruh va bog'lanmagan topikdan shaxsiy ma'lumot olinmaydi. Shaxsiy vazifa tugmalari guruh ichida ishlamaydi. Forum topiklariga yuborilgan oddiy matn avtomatik ravishda bilimlar bazasiga yozilmaydi.
+
+### Vazifa topiklari
+
+Ega bot bilan shaxsiy chatda `/task_topic 14` yuborsa, LifeOS #14 vazifa uchun forum topigi yaratadi va havolasini qaytaradi. Buyruqni takror yuborish yangi topik ochmaydi; avvalgi topik havolasi qaytadi. Vazifa ID si mavjud bo'lmasa bot xabar beradi. Bu buyruq hatto ommaviy sinov rejimida ham faqat `ALLOWED_USER_ID` egasiga ochiq.
+
+`/done 14` vazifani bajarilgan deb belgilaganda, unga faol forum topigi bog'langan bo'lsa, bot egasidan topikni yopish yoki ochiq qoldirishni so'raydi. `Topikni yopish` tanlansa Telegram topikni yopadi, bazada `closed` holati va yopilish vaqti saqlanadi. Havola va topik ichidagi Telegram yozishmalari o'chirilmaydi, shuning uchun tarixni keyin ham ko'rish mumkin. `Ochiq qoldirish` tanlansa hech narsa yopilmaydi. Bot forum guruhida topiklarni boshqara olishi uchun unga `can_manage_topics` huquqini bering.
+
+## AI Brain bilimlar bazasi
+
+`/learn Fizika | Mayatnik | 3-ma'ruza` buyrug'i izoh so'raydi. Izoh yuborilgach, fan, tushuncha, manba va izoh qoralamasi chiqadi. Faqat `Tasdiqlab saqlash` tugmasi bosilganda yozuv SQLite ga saqlanadi; `/cancel` yoki qoralamadagi `Bekor qilish` tugmasi bazani o'zgartirmaydi.
+
+`/brain mayatnik` nomi, izohi, fani va manbasidan qidiradi; natijada manba hamda bog'langan tushunchalar ko'rinadi. Ikki tushunchani bog'lash uchun `/brain link 1 | 2 | munosabat` yozing. Bilim tugunlari va aloqalari `knowledge_nodes` hamda `knowledge_edges` jadvallarida turadi. `knowledge_fts` FTS5 indeksi qo'shish, tahrirlash va o'chirishda avtomatik triggerlar bilan yangilanadi. Qoralama tasdiqlanmaguncha indeksga kirmaydi.
+
+`/recall` egasining shaxsiy chatida bugun takrorlash muddati kelgan ko'pi bilan uch tushunchani chiqaradi. Har birida avval javobni yoddan eslab, `Javobni ko'rsatish` tugmasini bosib izoh bilan solishtiring; keyin `To'g'ri esladim` yoki `Xato, ertaga qaytar` deb belgilang. Yangi tasdiqlangan bilim ertangi kunga qo'yiladi. To'g'ri javobdan keyin oraliq 3, 7 va 21 kunga uzayadi; undan keyingi to'g'ri javoblar 21 kunlik oraliqni saqlaydi. Xato javob bosqich hisoblagichini nolga tushirib, ertangi kunga qaytaradi. Javob va navbatdagi sana SQLite da saqlanadi; bir xil tugmani qayta bosish hisoblagichni o'zgartirmaydi.
+
+Migratsiya 10 eski bilim tugunlarining ID raqamlarini saqlab, ularni dastlab ertangi takrorlashga qo'yadi. Yangi yozuvlar ham tasdiqlangach ertangi kunga belgilanadi. Avtomatik va taqlid qilingan Telegram sinovlari [W06-L06 sinov qaydida](docs/w06_l06_test_natijalari.md) jamlangan.
+
+## W07-L01 AI Router va provayder siyosati
+
+`ai_router.py` matnli va multimodal so'rovlar uchun provayder, model, kutish muddati, xarajat va xavfsizlik qoidalarini bir joyda boshqaradi. `ai_planner.py` dagi reja, haftalik tahlil, ovoz va manbali media Gemini adapteri orqali shu routerdan o'tadi. Gemini matn, rasm, PDF, ovoz va video qabul qiladi; OpenAI adapteri hozircha faqat oddiy matnni qo'llaydi. JSON sxemali va shaxsiy so'rovlar OpenAI ga o'tkazilmaydi.
+
+Ikkinchi provayder sifatida OpenAI Responses API tanlangan. Uni ishlatish uchun `.env` ga `OPENAI_API_KEY` va `OPENAI_MODEL` kiriting hamda faqat ochiq matn uchun `AI_OPENAI_OPEN_TEXT_ENABLED=true` ni belgilang. Har bir ikkilamchi yuborishda `RouterRequest` ichida `data_classification="open"` va `secondary_consent=True` bo'lishi ham shart. Sukut bo'yicha ikkilamchi yuborish o'chiq. Shaxsiy vazifa, profil, qayd, ovoz, rasm, PDF va video ma'lumotlari ikkilamchi provayderga o'tmaydi. Kaliti yo'q provayder `get_provider_capabilities()` natijasida faol emas deb ko'rsatiladi.
+
+Faqat maxfiy bo'lmagan matnni ikkinchi provayderda qo'lda sinash uchun terminalda `python ai_router.py --test-openai` ni bajaring. Matnni kiriting va yuborishni tasdiqlash uchun `OPENAI` deb yozing. Sinov OpenAI ga bitta so'rov yuboradi; asosiy Gemini uzilishi va undan keyingi zaxira tanlovi avtomatik taqlid sinovlarida tekshiriladi. CLI kalit yoki matnni terminal jurnaliga yozmaydi. Muharrirda qo'lda olingan javobni tizimga uzatish uchun `ai_router.import_manual_response(...)` ishlatiladi; u `manual_import` provayderi sifatida alohida qayd etiladi.
+
+Har bir Gemini model urinishi va OpenAI chaqiruvi `llm_usage_log` jadvaliga provayder, model, vazifa turi, javob vaqti, mavjud tokenlar, holat va taxminiy xarajatni yozadi. So'rov matni, javob matni, foydalanuvchi ID si va API kaliti yozilmaydi. Gemini SDK har model uchun bitta urinish qiladi; vaqtinchalik uzilishda ko'pi bilan to'rtta Flash model ketma-ket sinaladi. Gemini so'rovidan oldin `count_tokens` kirish hajmini hisoblaydi; JSON sxemasi, multimodal tafovut va qo'shimcha xizmat belgilariga 25 foizlik, kamida 128 tokenli zaxira qo'shiladi. Xarajat chegarasi to'rtta modelning hammasi to'liq javob qaytargan eng yuqori holat bo'yicha tekshiriladi. Dastlabki birlik narxlari million kirish tokeniga 1.50 AQSH dollari va million chiqish tokeniga 9.00 AQSH dollari; butun zanjir uchun standart chegara 0.50 AQSH dollari. `.env` da `AI_GEMINI_INPUT_USD_PER_MILLION`, `AI_GEMINI_OUTPUT_USD_PER_MILLION` va `AI_GEMINI_MAX_ESTIMATED_COST_USD` orqali moslang. Bu oldindan hisoblangan ehtiyotkor taxmin, provayder hisob-fakturasi uchun qat'iy kafolat emas; sanani va amaldagi model narxlarini [Google Gemini rasmiy narxlari](https://ai.google.dev/gemini-api/docs/pricing) hamda [token hisoblash hujjati](https://ai.google.dev/gemini-api/docs/tokens) sahifalarida qayta tekshiring.
+
+OpenAI uchun kutish muddati 20 soniya, kirish matni 8000 belgigacha, javob 500 token bilan va taxminiy bitta so'rov xarajati 0.01 AQSH dollaridan oshmaydigan qilib cheklanadi. Xarajat oldindan UTF-8 baytlar sonini tokenlar uchun ehtiyotkor yuqori chegara deb olib hisoblanadi; yakuniy hisob emas. Narx modelga bog'liq va o'zgarishi mumkin; modelni almashtirganda `AI_OPENAI_INPUT_USD_PER_MILLION`, `AI_OPENAI_OUTPUT_USD_PER_MILLION` va chegara qiymatini yangilang. `gpt-6-luna` modeli va imkoniyatlarini OpenAI ning [rasmiy model katalogidan](https://developers.openai.com/api/docs/models/gpt-6-luna), narxni esa [amaldagi rasmiy narxlar sahifasidan](https://platform.openai.com/pricing) tekshiring. API so'rovi `store=false` bilan yuboriladi, lekin bu ma'lumotni saqlash va qayta ishlashning barcha turlarini o'chirmaydi: OpenAI ning [API ma'lumot nazorati qo'llanmasiga](https://developers.openai.com/api/docs/guides/your-data) ko'ra, odatiy suiiste'molni kuzatish jurnallarida ayrim so'rov mazmuni 30 kungacha qolishi mumkin. Shu sababli OpenAI ga faqat oshkor qilishga ruxsat berilgan ochiq matnni yuboring.
+
+W07-L01 avtomatik tekshiruvlari va jonli ulanish holati [sinov qaydida](docs/w07_l01_router_test_natijalari.md) yuritiladi. Asosiy provayder uzilishi taqlid qilinib, ruxsat berilgan ochiq sinov matni zaxiraga o'tishi hamda maxfiy tasniflangan namuna ikkilamchi provayderga yuborilmasligi tekshiriladi.
+
+## W07-L02 Telegram manbalar reestri
+
+Migratsiya 12 Blueprintdagi `SRC-01` dan `SRC-18` gacha bo'lgan 18 ta yozuvni `channels_registry` jadvaliga kiritadi. Nomi, sohasi, Blueprintdagi kuzatuv rejimi va bog'langan maqsad qoidasi saqlanadi. Blueprintda aniq `@username` yoki `t.me` havolalari yo'q, shu sababli havolalar `aniqlanmagan` holatida qoladi. `verified_on` Blueprint metama'lumotlari qachon tekshirilganini bildiradi; kanal havolasi, kanal egasi yoki qayta ishlash huquqi tekshirilganini anglatmaydi.
+
+Bot egasining shaxsiy chatidagi `/sources` buyrug'i asl havola, holat, platforma sharti manbasi, kontent egasi ruxsati manbasi va materialni olish usulini ko'rsatadi. `COURSE_INGEST`, `MONITOR_NEWS` va `CONDITIONAL_COURSE` qiymatlari Blueprintdagi rejalashtirilgan kuzatuv turini saqlaydi. Amaldagi `status` barcha kanallarda `catalog_only`; bot Telegram kanallariga ulanmaydi, post olmaydi va postlarni indekslamaydi. Platforma shartlari bilan kontent egasining ruxsati alohida maydonlarda qayd etiladi; Telegram shartlariga qarang: [Telegram kontent litsenziyasi](https://telegram.org/tos/content-licensing).
+
+## W07-L03 Ruxsatli grant va yangilik dayjesti
+
+`/digest` sukut bo'yicha faqat grantlarni ko'rsatadi. `/digest reklama`, `/digest yangilik` va `/digest barchasi` boshqa filtrlarni tanlaydi. Har yozuv sarlavha, asl e'lon havolasi, nashriyot, e'lon sanasi, topshirish muddati va ahamiyat sababini ko'rsatadi. Sana yoki muddat yo'q bo'lsa `ko‘rsatilmagan` deb chiqadi.
+
+Ruxsatli materialni import qilish uchun avval `/digest_import ruxsat` yuboring, so'ng bir megabaytgacha JSON fayl jo'nating. Bu amal egasining faylni qayta ishlashga ruxsati borligini tasdiqlashidir; amalda ruxsatingiz bo'lgan materialnigina kiriting. Manba turi `official_page`, `official_feed` yoki `owner_file` bo'lishi kerak. Rasmiy sahifa uchun faqat qo'lda ajratilgan metama'lumot, rasmiy tasma uchun oldindan olingan tasma eksporti, mahalliy fayl uchun esa egasi bergan fayl qabul qilinadi. Bu import vositasi internetdan sahifa olmaydi va `ai_router` ni chaqirmaydi. Telegram postlari yoki Telegram havolalari dayjest importida rad etiladi.
+
+JSON tuzilmasining qisqa namunasi:
+
+```json
+{
+  "schema_version": 1,
+  "source": {
+    "source_key": "nashriyot-grantlar-2026",
+    "source_kind": "owner_file",
+    "publisher": "Nashriyot nomi",
+    "original_url": null,
+    "platform_permission_status": "not_applicable",
+    "platform_permission_source": "mahalliy fayl; platforma sharti qo'llanilmaydi",
+    "content_permission_status": "approved",
+    "content_permission_source": "Kontent egasining ruxsatini tasdiqlovchi manba",
+    "acquisition_method": "owner_provided_file",
+    "cursor": "manba-eksporti-2026-12-12"
+  },
+  "items": [
+    {
+      "external_id": "grant-001",
+      "item_type": "grant",
+      "title": "Grant sarlavhasi",
+      "original_url": "https://nashriyot.example/grant-001",
+      "published_date": "2026-12-12",
+      "deadline": null,
+      "importance_reason": "Talabaning ta'lim maqsadiga mos keladi.",
+      "summary": "Ruxsat doirasida kiritilgan qisqa faktik mazmun."
+    }
+  ]
+}
+```
+
+`source_key` va `external_id` takroriy importda yozuvni yangilash yoki o'zgarmagan deb belgilash uchun ishlatiladi. `cursor` faqat barcha yozuvlar bitta tranzaksiyada saqlangandan keyin yangilanadi; import xatosida avvalgi dayjest va cursor saqlanib qoladi. Cursor berilmasa, faylning SHA-256 qiymati ishlatiladi. Import qilingan matn AI ga yuborilmaydi. Avtomatik sinov natijalari [W07-L02/L03 sinov qaydida](docs/w07_l02_l03_test_natijalari.md) beriladi; ular jonli Telegram yoki nashriyot sharti tekshiruvini anglatmaydi.
+
+## W07-L04 Mahalliy kurs mundarijasi va AI Brain manbalari
+
+`/ingest_channel SRC-16` faqat `data/course_vault/manifest.json` faylida ro'yxatlangan mahalliy materiallarni ko'radi. Bot Telegram kanaliga ulanmaydi, post yoki material fayli mazmunini olmaydi. Fayl metama'lumoti tekshiriladi; uning matni Gemini yoki boshqa AI provayderiga yuborilmaydi.
+
+Kurs egasi bergan yoki foydalanish huquqi bor fayllarnigina `data/course_vault/` ichiga qo'ying. Namuna manifestini `docs/samples/course_materials.example.json` dan nusxalang va haqiqiy kurs nomi, modul, dars raqami, dars sarlavhasi, material turi, nisbiy fayl yo'li, asl manba, ruxsat dalili va olish usuli bilan to'ldiring. `permission_status` faqat ruxsat dalili hamda `owner_provided_file`, `course_owner_export` yoki `licensed_download` olish usuli qayd qilingandagina `approved` bo'lsin. Ruxsati noma'lum yoki rad etilgan fayl katalogda qoladi, lekin mundarija qoralamasiga va Brain ga kirmaydi.
+
+`data/course_vault/` `.gitignore` da berkitilgan. Manifest yo'li shu papka ichida qolishi, fayl mavjud va material turiga mos bo'lishi shart. Bir SRC kodi uchun bir nechta kurs bo'lsa, `/ingest_channel SRC-16 | Kurs nomi` shaklida bittasini tanlang. Mundarija dars raqami bo'yicha tartiblanadi va har fayl uchun asl manba hamda mahalliy yo'l ko'rsatiladi.
+
+PowerShell da namunaviy tuzilmani tayyorlash:
+
+```powershell
+New-Item -ItemType Directory -Force data/course_vault
+Copy-Item docs/samples/course_materials.example.json data/course_vault/manifest.json
+```
+
+Kurs papkalarini `data/course_vault/` ichida yarating, egasi taqdim etgan yoki tegishli ruxsat bilan olingan fayllarni joylang va manifestdagi `course_name`, `module_name`, `lesson_number`, `lesson_title`, `material_type`, `local_path` hamda `original_source` maydonlarini moslang. `permission_source` da ruxsatni tasdiqlovchi dalilni, `acquisition_method` da fayl qanday olinganini yozing. Shundan keyingina `permission_status` qiymatini `approved` qiling. Namuna manifestidagi yo'llar va nomlar o'rnini haqiqiy mahalliy ma'lumotlar bilan almashtirmasdan buyruq ishga tushmaydi.
+
+Qoralamada `Tasdiqlash va Brain ga qo'shish` bosilgandagina darslar `knowledge_nodes` ga yoziladi va `course_knowledge_links` orqali dars, SRC kodi hamda Brain tuguni bog'lanadi. `Bekor qilish` bazadagi bilimlarni o'zgartirmaydi. Takror tasdiq yoki qayta import dars tugunlarini ko'paytirmaydi. Keyin `/brain Dars sarlavhasi` bilan qidiring; natija asl fayl manbasi va mahalliy yo'lni ham ko'rsatadi. Avtomatik sinovlar sun'iy vaqtinchalik fayllardan foydalanadi, haqiqiy kurs materialini o'z ichiga olmaydi.
+
+Sinovlar va haqiqiy ma'lumotlar holati [W07-L04 sinov qaydida](docs/w07_l04_test_natijalari.md) keltirilgan.
+
+## W07-L05 Ekotizim vositalari reestri va egasining tasdig'i
+
+Vositalar reestrida Skills, MCP ulagichlar, pluginlar, GitHub repolar va mahalliy dasturlash vositalari soha bo'yicha saqlanadi. Har yozuvda nomi, HTTPS manbasi, versiyasi, platformasi hamda uch alohida holat bor: o'rnatilishi, Windows'da sinalgani va LifeOS orqali ulanganligi. Har tekshiruv o'z sanasi, egasining ID raqami va dalili bilan yuritiladi. O'rnatilgan yoki Windows'da sinalgan holat LifeOS bilan ulangan degani emas. Versiya yoki platforma o'zgarsa, eski holat va dalillar yangidan tekshirilguncha bekor qilinadi.
+
+Faqat egasining shaxsiy chatida ishlating:
+
+- `/tools` yoki `/tools dasturlash` — reestrni ko'rish yoki soha bilan filtrlash. Bu buyruq faqat bazani o'qiydi, hech qanday tashqi kodni ishga tushirmaydi.
+- `/tool_add Dasturlash | Python | https://www.python.org/downloads/ | 3.11.18 | Windows` — vositani kiritish. Yangi yozuvning uch holati tekshirilmagan bo'ladi.
+- `/tool_state ID | o'rnatish | o'rnatilgan | dalil` — o'rnatilish holatini sana bilan qayd etish.
+- `/tool_state ID | windows | o'tdi | dalil` — Windows sinovi natijasini sana bilan qayd etish.
+- `/tool_state ID | lifeos | ulangan | dalil` — LifeOS'ga amalda ulanganini dalil bilan belgilash.
+- `/tool_request ID | o'rnatish | kutilayotgan o'zgarish` yoki `/tool_request ID | ishga_tushirish | kutilayotgan o'zgarish` — manba va o'zgarishni ko'rsatib, alohida tasdiq so'rash.
+
+Holat qiymatlari: o'rnatish uchun `o'rnatilgan`, `o'rnatilmagan`, `noma'lum`; Windows uchun `o'tdi`, `o'tmadi`, `sinalmagan`; LifeOS aloqasi uchun `ulangan`, `ulanmagan`, `xato`. Har holatga dalil majburiy.
+
+`/tool_request` dagi tasdiq faqat egasining qarorini reestrga yozadi. U o'rnatishni yoki ishga tushirishni avtomatik bajarmaydi. Hozircha katalogda hech qanday paket o'rnatish, shell buyrug'i yoki tashqi tarmoq so'rovi yo'q.
+
+W07-L05 sinov qaydi: [docs/w07_l05_test_natijalari.md](docs/w07_l05_test_natijalari.md).
+
+## W07-L06 Muharrir, Ruff, xavfsizlik tekshiruvi va zaxiradan tiklash
+
+Loyiha `.vscode/settings.json` da Windows virtual muhitidagi Python interpreteri, pytest sinovlari va Ruff formatlagichi sozlangan. Ruff kengaytmasi va Python kengaytmasi faqat tavsiya qilinadi; VS Code ularni egasining tasdig'isiz o'rnatmaydi. Ruff qoidalari `pyproject.toml` da, ishlab chiqish bog'liqliklari esa `requirements-dev.txt` da aniq versiyalar bilan saqlanadi.
+
+Mahalliy PowerShell tekshiruvi:
+
+```powershell
+python -m pip install -r requirements-dev.txt
+ruff check .
+bandit -r . -c pyproject.toml
+pip-audit -r requirements-dev.txt
+python -m pytest -q
+```
+
+GitHub Actions dagi `.github/workflows/quality.yml` Ruff, Bandit, pip-audit va pytest tekshiruvlarini yuqoridagi kabi bir xil buyruqlar bilan ishga tushiradi. Mahalliy va CI tekshiruvlari bir xil Ruff sozlamasi hamda bog'liqlik fayllarini ishlatadi. Bandit ma'lumotlar, hujjatlar, virtual muhit va test kataloglarini ko'rmaydi; pip-audit esa amaldagi va ishlab chiqish bog'liqliklarining barchasini tekshiradi.
+
+Xavfsizlik tekshiruvi natijalari, topilmalar va tuzatishlar [W07-L06 audit qaydida](docs/w07_l06_security_audit.md) yuritiladi. Zaxiradan tiklash mashqi asosiy bazani almashtirmasdan vaqtinchalik alohida faylda bajariladi; faqat maxfiy ma'lumotsiz yakuniy dalil `/brain` da saqlanadi.
+
+## W07-L07 va v1.4 reliz holati
+
+Provayder almashinuvi, ruxsatli dayjest importi, maxfiy fayllarni Git dan chiqarish va jonli ulanish holatlari [v1.4 reliz qaydida](docs/release_v1_4.md) berilgan. Hozirgi tekshiruvda Gemini uzilishi va OpenAI ga o'tish soxta javoblar bilan sinovdan o'tkazildi; ochiq, sun'iy dayjest namunasi qayta import qilindi, ruxsatsiz namuna rad etildi. Haqiqiy Gemini yoki OpenAI chaqiruvi hamda tashqi nashriyot manbasidan jonli dayjest importi bajarilmadi. Shu sababli reliz qaydi bu qismlarni avtomatik taqlid sinovi deb ko'rsatadi.
+
+v1.4 alohida GitHub relizi sifatida nashr qilinmagan. Uning W07 imkoniyatlari v1.5 reliz tarkibiga kiritildi; jonli provayder va manba ulanishlari hali alohida sinalishi kerak.
+
+## W06-L07 integratsion sinov va v1.3 reliz holati
+
+W06-L07 sinov qaydi [docs/w06_l07_integratsion_test_natijalari.md](docs/w06_l07_integratsion_test_natijalari.md) faylida yuritiladi. 2026-12-11 kuni loyiha virtual muhitida 94 ta avtomatik sinov o'tdi; ilova modullari `py_compile` dan xatosiz o'tdi va `pip check` bog'liqlik xatosini topmadi. Sinovlar vaqtinchalik baza, soxta Telegram va tashqi xizmat obyektlari bilan o'tdi. Ikki fan topigi, ovoz, sun'iy rasm, ikki sahifali sinov PDF, tasdiq/tahrir/bekor qilish, Google Docs xato holatlari, `/brain`, `/recall`, vazifa topigini tasdiq bilan yopish va vaqtinchalik faylni tozalash avtomatik qamrovga kirdi.
+
+Bu natijalar jonli Telegram, Gemini yoki Google Docs aloqasini tasdiqlamaydi. Ushbu W06-L07 tekshiruvda egasining haqiqiy Telegram chatida fayl yuborish, haqiqiy Gemini tahlili va tanlangan Google Docs hujjatiga tasdiqli yozuv bajarilmadi. Jonli sinalgan bandlar hozircha yo'q; har bir xizmatning holati va keyingi amali sinov qaydida alohida ko'rsatilgan. Shuning uchun v1.3 ni jonli qabul qilingan reliz deb belgilamang. Git tekshiruvi vaqtida `v1.3` tegi yo'q edi; W06 o'zgarishlari commit qilinmagan va GitHub ga yuborilmagan.
+
+W06 imkoniyatlari v1.5 reliz tarkibiga kiritildi; yuqoridagi jonli sinov cheklovlari o'z kuchida qoladi.
 
 `/plan` va `/review` uchun har bir foydalanuvchiga kamida 20 soniyalik kutish bor. Bir vaqtda bitta Gemini so'rovi ishlaydi. Kutish xabarida ko'rsatilgan soniya tugagach buyruqni qayta yuboring. Haftalik javoblar xotirada saqlanadi; AI so'rovi xato bersa, `/review` bilan shu javoblar asosida qayta urinib ko'ring.
 
@@ -64,7 +231,7 @@ Copy-Item .env.example .env
 
 `.env` fayliga Telegram bot tokeni, Gemini API kaliti va kerakli sozlamalarni kiriting. Token yoki API kalitini suhbatga, manba kodiga yoki Git tarixiga joylamang.
 
-Sozlamalar uchun `.env.example` faylini namuna sifatida oling. `TELEGRAM_BOT_TOKEN` va `LLM_API_KEY` qiymatlarini o'zingiznikiga almashtiring, `ALLOWED_USER_ID` ga Telegram raqamingizni yozing. Ommaviy sinovda `BOT_ACCESS_MODE=public` qolishi mumkin; akademik buyruqlar baribir egasining shaxsiy chatiga cheklangan.
+Sozlamalar uchun `.env.example` faylini namuna sifatida oling. `TELEGRAM_BOT_TOKEN` va `LLM_API_KEY` qiymatlarini o'zingiznikiga almashtiring, `ALLOWED_USER_ID` ga Telegram raqamingizni yozing. Forum guruhi yaratilgach, `/forumid` natijasini `ALLOWED_FORUM_CHAT_ID` ga yozing; bu ID manfiy bo'ladi. Qiymat bo'sh qolsa forum oqimi to'liq yopiq qoladi. Ommaviy sinovda `BOT_ACCESS_MODE=public` qolishi mumkin; akademik buyruqlar baribir egasining shaxsiy chatiga cheklangan.
 
 `DAILY_AVAILABLE_MINUTES` odatiy holatda 240 daqiqa. Har bir so'rovda `/plan 180` deb boshqa vaqt berish mumkin. Qiymat 15-1440 daqiqa oralig'ida bo'lishi kerak.
 
@@ -85,8 +252,9 @@ python task_manager.py
 ## Ma'lumotlar bazasi
 
 `database.py` ulanish menejeri, vazifa amallari va kunlik qaydlarni saqlash hamda o'qish funksiyalarini taqdim etadi. Har bir amal tranzaksiya ichida bajariladi. SQLite so'rovlarida qiymatlar parametrlar orqali uzatiladi.
+`topic_manager.py` vazifa ID sini forum topigiga bir marta bog'laydi, mavjud havolani qayta ishlatadi va egasining tasdig'idan keyin yopish jarayonini boshqaradi. Topik o'chirilmaydi; havola va tarix saqlanadi.
 
-Eski `data/tasks.json` migratsiya manbasi sifatida saqlanadi. Ilovaning kundalik vazifa amallari JSON faylini o'zgartirmaydi; ular SQLite bazasiga yoziladi.
+Eski `data/tasks.json` faqat mahalliy migratsiya manbasi sifatida kerak bo'lsa saqlanadi. Profil (`data/profil.json`), kunlik reja (`data/daily_plan.txt`), qaydlar (`data/qaydlar.txt`) va eski vazifalar (`data/tasks.json`) foydalanuvchining mahalliy ma'lumotlari bo'lib, `.gitignore` bilan Git va relizdan chiqariladi. Ilovaning kundalik vazifa amallari JSON faylini o'zgartirmaydi; ular SQLite bazasiga yoziladi. Migratsiya kodi esa `migrate_json_to_sqlite.py` ichida saqlanadi.
 
 Telegram bot, terminal boshqaruvi va AI rejalashtiruvchisi bir xil `LIFEOS_DB_PATH` qiymatidan foydalanadi. Sinovdan so'ng bu qiymat `data/lifeos.db` bo'lishi kerak.
 
@@ -169,7 +337,7 @@ AI javobi avval tasdiqlanmagan taklif sifatida yuboriladi. `Tasdiqlash` bosilmag
 
 ## Haftalik tahlil
 
-Bot egasi shaxsiy Telegram chatida `/review` yuborib, oxirgi 7 kun bo'yicha bajarilgan vazifalar, hozir bajarilmagan vazifalar, tasdiqlangan rejalar va kun yakuni qaydlari sonini ko'radi. So'ng quyidagi besh savolga ketma-ket javob beradi:
+Bot egasi shaxsiy Telegram chatida `/review` yuborib, oxirgi 7 kun bo'yicha bajarilgan vazifalar, hozir bajarilmagan vazifalar, tasdiqlangan rejalar, kun yakuni va shaxsiy soha qaydlari sonini ko'radi. So'ng quyidagi besh savolga ketma-ket javob beradi:
 
 1. Bu hafta qaysi 3 ta muhim natijaga erishdingiz?
 2. Nimalar bajarilmay qoldi va asosiy sababi nima?
@@ -179,7 +347,7 @@ Bot egasi shaxsiy Telegram chatida `/review` yuborib, oxirgi 7 kun bo'yicha baja
 
 Suhbat paytida `/cancel` bilan javoblarni bekor qilish mumkin.
 
-AI xulosasida bazadagi faktlar, foydalanuvchi javoblari va kelasi hafta takliflari alohida beriladi. Natija avval qoralama sifatida saqlanadi. `Tahlilni tasdiqlash` tugmasi bosilsa yakuniy holatga o'tadi; `Qayta yozish` qoralamani yangilaydi, `Bekor qilish` qoralamani o'chiradi. Tasdiqlashgacha vazifalar o'zgarmaydi. Tahlil qoralamasi `weekly_reviews` jadvalida saqlanadi.
+AI xulosasida bazadagi faktlar, foydalanuvchi javoblari va kelasi hafta takliflari alohida beriladi. Natija avval qoralama sifatida saqlanadi. `Tahlilni tasdiqlash` tugmasi bosilsa yakuniy holatga o'tadi; `Qayta yozish` qoralamani yangilaydi, `Bekor qilish` qoralamani o'chiradi. Tasdiqlashgacha vazifalar o'zgarmaydi. Tahlil qoralamasi `weekly_reviews` jadvalida saqlanadi. Tasdiqlangan tahlilni qayta ko'rish uchun `/review YYYY-MM-DD` formatida hafta tugagan Toshkent sanasini bering; bot arxivdagi hisobotni ko'rsatadi.
 
 ## Tonggi eslatmalar
 
@@ -249,3 +417,198 @@ HEMIS rasmiy sayti talabalar uchun dars jadvali va tegishli o'quv ma'lumotlarini
 - Telegram `/` menyusi ko'rinmasa, botni qayta ishga tushiring. Menyu yangilanish xatosi botning qolgan buyruqlarini to'xtatmaydi.
 - Kunlik eslatma sozlamasi xato bo'lsa, `TELEGRAM_BOT_TOKEN`, `ALLOWED_USER_ID`, `REMINDER_TIME` va `TIMEZONE` qiymatlarini tekshiring.
 - Xatoni yuborishda `.env` faylini, API kalitini, tokenni yoki shaxsiy qayd matnini ulashmang.
+
+## W06-L04 matn va ovozli qaydlarni Google Docs ga saqlash
+
+Bu oqim faqat ALLOWED_USER_ID egasining shaxsiy chatida ishlaydi. Egasi botga oddiy matn yuborsa yoki ikki daqiqadan qisqa, 10 megabaytdan kichik ovozli xabar jo'natsa, LifeOS tahrirlanadigan qoralama tayyorlaydi. Ovoz transkripsiyasi Gemini API orqali bajariladi; audio baytlari vaqtincha xotirada ishlatiladi va loyiha fayllariga yozilmaydi. Transkripsiyada eshitilishi noaniq bo'laklar alohida ko'rsatiladi.
+
+Qoralama SQLite bazasida manba chat ID si, asl Telegram xabar ID si va qayd matni bilan saqlanadi. Tahrirlash tugmasi yangi matn so'raydi. Saqlash tugmasi bosilmaguncha Google hujjatiga yozilmaydi. Bekor qilish hujjatni o'zgartirmaydi.
+
+### Google hisobini sozlash
+
+1. Google Cloud loyihasida Google Docs API ni yoqing.
+2. OAuth mijoz sozlamasida Desktop ilova turini tanlang va mijoz JSON faylini loyiha papkasiga credentials.json nomi bilan joylang.
+3. .env faylida bitta hujjat ID si va OAuth fayl yo'llarini belgilang:
+
+    LIFEOS_GOOGLE_DOC_ID=tanlangan_hujjat_id_si
+    GOOGLE_OAUTH_CLIENT_FILE=credentials.json
+    GOOGLE_OAUTH_TOKEN_FILE=.secrets/google_docs_token.json
+
+4. Talab qilingan kutubxonalarni o'rnating:
+
+    pip install -r requirements.txt
+
+5. Google hisobingiz hujjatga tahrirlash huquqiga ega ekanini tekshiring va OAuth ruxsatini oling:
+
+    python google_docs_auth.py
+
+6. Telegram botni qayta ishga tushiring. Botning shaxsiy chatida /docnote yuborib, sozlama holatini tekshiring. Hujjat ID si chatga chiqarilmaydi.
+
+OAuth mijoz fayli va token maxfiy hisob ma'lumotidir. credentials.json, .secrets va .env Git orqali ulashilmaydi. Bot ishlayotgan kompyuterda Google hisobiga ruxsat berish bir marta talab qilinadi. Token yaroqsiz bo'lib qolsa, google_docs_auth.py ni qayta ishga tushiring.
+
+### Qaydni qabul qilish va tasdiqlash
+
+- Matnli qaydni egasining shaxsiy chatiga oddiy matn qilib yuboring. Yangi /docnote buyrug'i matn kiritishni boshlamaydi; buyruq sozlash yo'riqnomasini ko'rsatadi.
+- Ovozli qaydni to'g'ridan-to'g'ri shu chatga yuboring. LifeOS uni so'zma-so'z ko'chirishga urinadi, tarjima qilmaydi va noaniq joylarni alohida belgilaydi.
+- Qoralamada manba Telegram xabar ID si va ichki yozuv raqamini tekshiring.
+- Tahrirlash tugmasi orqali qoralama matnini almashtiring. Tahrirlash jarayonida /cancel qoralamani bekor qiladi; odatiy qoralamani inline Bekor qilish tugmasi bilan bekor qiling.
+- Faqat Saqlash tugmasi tasdiqlangandan keyin qayd sanasi va manba ID si bilan tanlangan Google hujjatining oxiriga qo'shiladi.
+
+Google Docs API mavjud matnni almashtirmaydi; yozuvni hujjat tanasining oxiriga qo'shadi. Hujjatda bir nechta tab bo'lsa, Google API ning standart tanloviga ko'ra birinchi tab ishlatiladi. Takroriy tasdiqda LifeOS avval SQLite dagi holatni tekshiradi. Ulanish uzilib, natija noma'lum qolsa, keyingi tasdiq oldidan hujjatdan noyob yozuv raqamini qidiradi. Hujjatni tekshirib bo'lmasa, tizim qaydni ikkinchi marta qo'shishga urinmaydi; tugmani keyinroq qayta bosing.
+
+### W06-L04 sinov holati
+
+W06-L04 sinovlari docs/w06_l04_test_natijalari.md faylida ikki alohida bo'limda yuritiladi: soxta Google Docs xizmatida o'tadigan avtomatik taqlid sinovlari hamda egasining tanlangan Google hujjatida qo'lda bajariladigan jonli sinov. Taqlid sinovlari hech qanday Google hujjatini o'zgartirmaydi. Jonli sinov uchun Google OAuth fayllari va LIFEOS_GOOGLE_DOC_ID sozlangan bo'lishi shart.
+
+## W06-L05 rasm, PDF va videodan manbali konspekt
+
+`/ingest` buyrug'i faqat ALLOWED_USER_ID egasining shaxsiy chatida yoki ALLOWED_FORUM_CHAT_ID ichidagi oldindan fanga bog'langan forum topigida ishlaydi. Buyruqni `/ingest Fizika` shaklida fan nomi bilan yuborish mumkin; forumda topikning bog'langan fan nomi olinadi. Forumdagi fayl va tahlil natijasi guruhga qaytarilmaydi: tasdiq oynasi egasining shaxsiy chatiga yuboriladi. Shaxsiy chatda egasi `/ingest` deb yuborib, keyingi xabarda bitta fayl yoki vaqt belgili transkript beradi.
+
+Qabul chegaralari: JPEG, PNG yoki WebP rasm 10 megabaytgacha; PDF 20 megabaytgacha va 30 sahifagacha; MP4 video 20 megabaytgacha va 10 daqiqagacha; matnli transkript 12000 belgigacha hamda `HH:MM:SS` vaqt belgili bo'lishi kerak. Telegram Bot API dan fayl olish chegarasi 20 megabayt bo'lgani uchun bu qiymatdan katta faylni yubormang. PDF sahifalari pypdf bilan avval tekshiriladi. MP4 davomiyligi Telegram xabari ma'lumotidan olinadi.
+
+Gemini qoralamasi asosiy fikr, misol, takrorlash savoli, o'qilgan matn, noaniq bo'laklar va manba dalillarini ko'rsatadi. PDF dalili sahifa raqami, video yoki transkript dalili mavjud vaqt belgisi bilan bog'lanadi; dalil o'qilgan matnda topilmasa qoralama rad etiladi. Rasm, PDF va video Gemini ga tahlil uchun yuboriladi. Video Gemini Files API ga yuklanib, `ACTIVE` holatiga kelgach tahlil qilinadi; ishlovdan so'ng kod faylni o'chirishga urinadi. O'chirish so'rovi bajarilmasa, bu holat maxfiy kalitsiz jurnallanadi, lekin tashqi xizmatdagi o'chirishni kafolatlab bo'lmaydi. Video uchun ishlov vaqti media tekshiruvidan Gemini tahlili va o'chirish urinishigacha o'lchanadi; Telegram dan faylni yuklab olish vaqti kirmaydi. Qiymat millisekundlarda SQLite dagi `media_ingestions.processing_ms` ustuniga yozilib, qoralamada soniyada ko'rsatiladi. Files API yuklash, holatni tekshirish va o'chirish usullari Google ning [Files API hujjatida](https://ai.google.dev/api/files), video yuklash tartibi esa [video tahlili qo'llanmasida](https://ai.google.dev/gemini-api/docs/video-understanding) berilgan.
+
+Asl media fayli vaqtinchalik operatsion tizim papkasiga yozilib, muvaffaqiyatli yoki xatoli yakunda o'chiriladi. Asl fayl bazaga yoki GitHub ga yozilmaydi. SQLite da qoralama, manba ma'lumotlari, o'qilgan matn, dalillar va tasdiqlash holati qoladi. Google Docs qoralamasi `.env` dagi `LIFEOS_GOOGLE_DOC_ID` bilan bog'lanadi. Tasdiq oynasida Google Docs hujjat ID si, ishlatilayotgan SQLite fayli va `knowledge_nodes` jadvali, shuningdek `data/brain_vault/<yozuv-raqami>.md` manzili ko'rsatiladi. Qoralama holatida faqat tahrirlash, manzil tanlash yoki bekor qilish mumkin; manzillarga yozish faqat `Saqlash` bosilgandan keyin boshlanadi. Bekor qilish tanlangan manzillarning hech biriga yozmaydi. Qayta bosishlar yozuv raqami bilan tekshiriladi.
+
+Sinovlar va tashqi xizmat holatlari [W06-L05 sinov qaydida](docs/w06_l05_test_natijalari.md) alohida yuritiladi. Sinov bazasi hamda soxta Gemini va Google Docs javoblari jonli xizmat ulanishini tasdiqlamaydi. Haqiqiy rasm, ikki sahifali PDF, video ishlov vaqti, Telegram topigi va Google hujjat yozuvi egasining jonli tekshiruviga qadar tasdiqlanmagan deb hisoblanadi.
+
+## W08-L01 Demo va backtest savdo o'quv jurnali
+
+`trade_journal` jadvali faqat ta'lim, tarixiy backtest va demo mashqlarini saqlaydi. `mode` qiymati `demo` yoki `backtest` bo'lishi kerak; real savdo turi mavjud emas. Jurnal faqat `ALLOWED_USER_ID` egasining shaxsiy chatida ochiladi, hatto `BOT_ACCESS_MODE=public` bo'lsa ham.
+
+Yozuv kiritish shakli:
+
+```text
+/trade_log demo | instrument | sessiya | usul | kirish sababi | risk foizi | foyda-risk nisbati | natija R | intizom ha/yoq | risk qoidasi ha/yoq/- | xatolar
+```
+
+Masalan:
+
+```text
+/trade_log demo | ES | Nyu-York | Order Flow | Hajm tasdig'i | 0,5 | 2 | +2 | ha | ha | kech kirish, shoshilish
+```
+
+Backtest yozuvi uchun birinchi maydonda `backtest` yoziladi. Risk qoidasi noma'lum bo'lsa yangi shaklda `-` kiriting. Eski o'nta maydonli shakl ham qabul qilinadi, lekin unda risk qoidasi belgisi noma'lum qoladi va `/live_check` bu mezonda ma'lumot yetarli emasligini ko'rsatadi. Xato belgisi bo'lmasa oxirgi maydonda `yo'q` yuboring. Risk foizi va foyda-risk nisbati noldan katta bo'lishi, natija R esa manfiy, nol yoki musbat bo'lishi mumkin. Har bir mashq uchun yangi doimiy ID beriladi.
+
+`/trade_stats` barcha o'quv yozuvlarini hisoblaydi; `/trade_stats demo` va `/trade_stats backtest` alohida ko'rinish beradi. `izoh` qo'shilsa, masalan `/trade_stats demo izoh`, Gemini faqat yig'ma sonlar va eng ko'p uchragan 30 tagacha egasi belgilagan xato teglaridan qisqa kuzatuv tayyorlaydi. AI chaqiruvi ixtiyoriy, kamida 20 soniyalik umumiy AI chekloviga bo'ysunadi va ikkilamchi provayderga o'tmaydi. AI xulosasi savdo bo'yicha tavsiya emas.
+
+Hisoblashda `result_r > 0` yutuq, `result_r < 0` zarar, `result_r = 0` teng natija hisoblanadi. Yutuqlar ulushi yutuqlar sonini barcha yozuvlar soniga bo'lish orqali topiladi. Foyda omili foydali R yig'indisini zararli R modullari yig'indisiga bo'ladi. Zararli R bo'lmasa bo'luvchi nol bo'lgani uchun foyda omili ko'rsatkichi sabab bilan ko'rsatiladi. Jurnal bo'sh bo'lsa hisoblab bo'lmaydigan maydonlar ham sababi bilan ko'rsatiladi. Masalan, `+2R, -1R, -1R` natijalari 33,3 foiz yutuq, 1 foyda omili va 2 ta eng uzun ketma-ket zarar beradi.
+
+W08-L01 avtomatik sinovlari va jonli Telegram/Gemini holati [sinov qaydida](docs/w08_l01_test_natijalari.md) alohida ko'rsatilgan.
+
+## W08-L02 Demo va backtest intizomini baholash
+
+`/live_check sozla` buyrug'i egasidan strategiya hujjati manbasini, backtest mashqlari eng kam sonini, demo davri va foyda omili chegaralarini, risk qoidalariga rioya hamda intizom foizlarini va kuzatuv oynasini so'raydi. Barcha qiymatlar qoralama ko'rinishida chiqadi; egasi `Mezonlarni tasdiqlash` tugmasini bosmaguncha yangi sozlama faollashmaydi. Ixtiyoriy chegara yoki hujjat manbasi uchun `-` kiriting. Belgilanmagan mezon `Chegara belgilanmagan` holatida qoladi va bajarilgan deb hisoblanmaydi. Demo davri chegarasi kuzatuv oynasidan uzun bo'lmasligi kerak.
+
+Namuna:
+
+```text
+/live_check sozla | data/strategy_notes.docx | 30 | 14 | 1,2 | 95 | 90 | 60
+```
+
+`/live_check` tasdiqlangan chegaralar va oxirgi kuzatuv oynasidagi jurnalni solishtiradi. Strategiya hujjati mezoni egasining manba va tasdig'iga asoslanadi; fayl mazmuni mustaqil tekshirilmaydi. Backtest soni, demo davri va foyda omili, risk qoidasi belgilarining to'liqligi hamda intizom foizi `trade_journal` ID raqamlari bilan ko'rsatiladi. Risk qoidasi belgisi bo'lmagan eski yozuv mezonni `Ma'lumot yetarli emas` qiladi. Sana oralig'i Asia/Tashkent bo'yicha hisoblanadi. Har mezonda chegara, kuzatilgan qiymat, manba va holat chiqadi; natija SQLite dagi o'quv hisobotiga saqlanadi.
+
+Holatlar: `Bajarildi`, `Chegaradan past`, `Ma'lumot yetarli emas` va `Chegara belgilanmagan`. Hatto beshala mezon bajarilsa ham natija faqat o'quv hisobotidir. LifeOS brokerga ulanmaydi, buyurtma yubormaydi va AI savdo signali bermaydi. W08-L02 sinov natijasi [sinov qaydida](docs/w08_l02_test_natijalari.md) yuritiladi.
+
+## W08-L03 Til mashqlari, IELTS va lug'at kartalari
+
+`/lang en`, `/lang de` va `/lang ru` tanlangan tilning mashg'ulotlari hamda kartalarini ko'rsatadi. Buyruq faqat egasining shaxsiy chatida ishlaydi. Mashq qaydida til, ko'nikma, Asia/Tashkent bo'yicha sana, daqiqa va qisqa izoh saqlanadi. Ko'nikmalarni `yozish`, `gapirish`, `oqish`, `tinglash`, `grammatika` yoki `lugat` deb kiriting.
+
+Nemis tili mashqi namunasi:
+
+```text
+/lang mashq de | gapirish | 25 | Perfekt mavzusida savollar
+```
+
+Ruxsatli maqoladan aynan beshta noyob karta kiriting. Har bir karta `so'z=ma'no` shaklida, kartalar esa nuqtali vergul bilan ajratiladi. HTTPS havola va foydalanish ruxsati manbasining qisqa qaydi shart. LifeOS maqolani yuklab olmaydi yoki qayta tarqatmaydi. Bir maqolani qayta import qilish ikkinchi nusxalarni yaratmaydi. Yangi kartaning dastlabki takrorlash sanasi keyingi kun qilib qo'yiladi.
+
+```text
+/lang kartalar en | Maqola sarlavhasi | https://manba.example/maqola | Ruxsat yoki litsenziya qaydi | word=ma'no;word=ma'no;word=ma'no;word=ma'no;word=ma'no
+```
+
+IELTS mashq bahosi AI bergan natijani alohida yozadi; rasmiy sertifikat esa sana, umumiy band va to'rtta ko'nikma bandi bilan mustaqil turda saqlanadi. Baholar o'zaro qo'shilmaydi va AI mashq bahosi rasmiy ko'rsatkich o'rniga o'tmaydi. Ingliz tili hisobotida 7,0 maqsadi faqat eng so'nggi rasmiy umumiy band bilan solishtiriladi. Quyidagi buyruq AI bergan bahoni qayd etadi, AI xizmatiga matn yubormaydi:
+
+```text
+/lang ielts_ai | yozish | 6,5 | baholash javobining manbasi
+/lang ielts_rasmiy | YYYY-MM-DD | umumiy | tinglash | oqish | yozish | gapirish | sertifikat manbasi
+```
+
+IELTS bandlari 0 dan 9 gacha, 0,5 qadamda kiritiladi. Til mashqlari faqat tanlangan til hisobotida chiqadi; masalan, `/lang de` inglizcha qaydlarni ko'rsatmaydi. Sxema 17-migratsiyada qo'shilgan. W08-L03 sinov natijalari [sinov qaydida](docs/w08_l03_test_natijalari.md) yuritiladi.
+
+## W08-L04 Germaniya Work and Travel 2027
+
+`/wat` faqat Germaniya 2027 Work and Travel dasturining navbatdagi ochiq bosqichini ko'rsatadi. Bosqichlar imkoniyatni tekshirish, ish beruvchidan javob va hujjatlardir. Dastur talabi `Tekshirish kerak` holatida boshlanadi. Bot huquqiy talablarni yoki havolaning rasmiyligini o'zi tasdiqlamaydi.
+
+Bosqichni qo'shish uchun talab matni, rasmiy manba nomi va HTTPS havolasini kiriting. Hali manba topilmagan bo'lsa manba maydonlariga `-` yozing. Visalab izohi alohida qo'shimcha sifatida saqlanadi va rasmiy talab deb ko'rsatilmaydi:
+
+```text
+/wat_add imkoniyat | 2027 dasturiga moslikni tekshirish | - | - | - | - | Rasmiy shartlarni manbadan tekshirish | Visalab izohi bo'lsa kiriting yoki - | -
+```
+
+Rasmiy sahifani egasi tekshirgach `/wat_tekshir ID | manba nomi | HTTPS havola | YYYY-MM-DD` buyrug'i bilan qayd etadi. Bu egasining tekshiruv qaydi; bot havolani ochib tekshirmaydi. Tekshirilmagan bosqichni `/wat_yop ID` bilan yopib bo'lmaydi. Yopilgach `/wat` navbatdagi ochiq bosqichni ko'rsatadi.
+
+Ish beruvchiga xat matnini `/wat_xat ID | qabul qiluvchi | mavzu | matn` bilan saqlang. `/wat_xat ID` oxirgi qoralamani ko'rsatadi. Bot xatni yubormaydi; egasi matnni ko'rib, o'zi yuboradi. Dastur bosqichlari va xat qoralamalari 19-migratsiyada saqlanadi. W08-L04 jonli viza tekshiruvi emas; hech qanday talab yoki ruxsat maqomi oldindan tasdiqlanmagan.
+
+## W08-L05 Logistika va YHQ tayyorgarligi
+
+`/logistics` SRC-13 `Trucking courses` yo'nalishidagi ikki modulni, tugash sanalarini va bajarilish progressini ko'rsatadi. Har bir modul uchun buyruqni alohida kiriting:
+
+```text
+/logistics_add Yuk hujjatlari | 2027-02-01 | SRC-13 mahalliy kurs materiali
+/logistics_add Dispetcherlik asoslari | 2027-03-01 | SRC-13 mahalliy kurs materiali
+/logistics_done ID
+```
+
+Ikki modul rejasi bo'yicha bir modul tugaganda progress `1/2` bo'ladi. Bir xil modul qayta kiritilsa dublikat ochilmaydi. Terminlarni avval W08-L03 dagi `/lang kartalar en ...` yoki `/lang kartalar de ...` bilan mavjud `vocab_cards` jadvaliga kiriting, keyin modulga bog'lang:
+
+```text
+/logistics_terms 1 | en | 3,4,5
+/logistics_terms 2 | de | 6,7
+```
+
+`/yhq_quiz` yoki `/yhq_quiz 10` ko'pi bilan o'nta savoldan iborat sinovni boshlaydi. Savollar O'zbekiston Respublikasi Vazirlar Mahkamasining 2022-yil 12-apreldagi 172-son qarori bilan tasdiqlangan Yo'l harakati qoidalariga asoslangan; bank 2026-12-14 sanasida tekshirildi. Har javobdan so'ng izoh, qoida bandi va LexUZ havolasi ko'rsatiladi. Tugma takror bosilsa javob qayta hisoblanmaydi. Sinov ta'lim uchun mo'ljallangan; rasmiy imtihon savollari to'plami yoki huquqiy maslahat emas. Qoidalar yangilansa, savol banki qayta tekshirilib migratsiya bilan yangilanishi kerak.
+
+W08-L05 ma'lumotlari 20-migratsiyada saqlanadi. Avtomatik sinov va tashqi hujjat tekshiruvi holatlari [sinov qaydida](docs/w08_l05_test_natijalari.md) yuritiladi.
+
+## W08-L06 Mutolaa, sport va tiklanish qaydlari
+
+Mutolaa uchun `/mutolaa Kitob nomi | sahifa yoki daqiqa | miqdor | YYYY-MM-DD ixtiyoriy` buyrug'idan foydalaning. `/read` ham qisqa nom sifatida ishlaydi. Masalan:
+
+```text
+/mutolaa Atom odatlar | sahifa | 12 | 2026-12-14
+/mutolaa Odatlar kuchi | sahifa | 8 | 2026-12-14
+```
+
+`/mutolaa` matnsiz yuborilsa, oxirgi 7 kunning sahifa va mutolaa daqiqalari yig'indisini ko'rsatadi. Sahifa va daqiqa alohida hisoblanadi.
+
+Kunlik sport va tiklanish qaydi quyidagicha kiritiladi:
+
+```text
+/salomatlik 30 | 4 | - | 2026-12-14
+```
+
+Bu misolda 30 daqiqalik sport va foydalanuvchi kiritgan 4/5 charchoq bahosi saqlanadi. Ekran vaqti `-` bo'lsa, u `NULL` bo'lib qoladi va hisobotda `kiritilmagan` deb chiqadi; kiritilgan daqiqalargina jamlanadi. Bir sanada qayd qayta yuborilsa, sport va charchoq qiymati yangilanadi, avval kiritilgan ekran vaqti esa yangi qiymat berilmaguncha saqlanadi.
+
+`/sport` ham shu qayd uchun qisqa buyruq sifatida ishlaydi.
+
+`/note` salomatlik qaydi bor bo'lsa sport, charchoq va ekran vaqtini kun yakuni matniga qo'shadi. Charchoq 4 yoki 5 deb kiritilganida qayd avval saqlanadi, keyin qisqa sayrni ixtiyoriy vazifa sifatida qo'shish taklif qilinadi. Rad etish qarori qaydga ta'sir qilmaydi; qabul qilingandagina bitta sayr vazifasi yaratiladi.
+
+`/review` boshlanishida haftalik mutolaa sahifalari va daqiqalari, sport daqiqalari va kunlari ko'rsatiladi. AI tahliliga shu haftalik yig'indilar boradi; kitob nomlari, kunlik salomatlik yozuvlari, charchoq baholari va ekran vaqti Gemini ga yuborilmaydi. Yakuniy hisobotda charchoq baholari va faqat kiritilgan ekran vaqti egasiga ko'rsatiladi. Bu ma'lumotlar tibbiy xulosa bermaydi. W08-L06 jadvallari 21-migratsiyada yaratiladi; sinov tafsilotlari [W08-L06 sinov qaydida](docs/w08_l06_test_natijalari.md) keltiriladi.
+
+## W08-L07 Shaxsiy sohalar haftalik tahlilga qo'shildi
+
+`/review` haftaning tegishli jadvallaridan faktlarni o'qib, har bir sohani mustaqil hisoblaydi. Manba va sana qoidalari:
+
+| Hisobot bo'limi | Manba jadvali | Hisoblash qoidasi |
+| --- | --- | --- |
+| Bajarilgan va qolgan vazifalar | `tasks` | Bajarilganlar `completed_at` ning Toshkent sanasi bilan, qolganlar joriy `pending` holati bilan olinadi. |
+| Kunlik reja va qayd | `daily_plans`, `daily_notes` | `plan_date` va `note_date` haftalik sana oralig'ida bo'lishi kerak. |
+| Demo va backtest | `trade_journal` | `created_at` Toshkent sanasiga o'tkaziladi; faqat son, yutuq/zarar va R yig'indilari hisobotga kiradi. Real savdo turi yo'q. |
+| Til mashqlari | `language_tracker` | Faqat `activity_type='practice'`; `practice_date`, `language` va daqiqa bo'yicha `en`, `de`, `ru` alohida sanaladi. IELTS AI bahosi va rasmiy natija mashq hisobiga qo'shilmaydi. |
+| Germaniya Work and Travel 2027 | `program_milestones` | `DE`, `Germaniya Work and Travel`, 2027 va egasining `created_by` yozuvlari; yangi, ochiq va shu haftada tugatilgan bosqichlar ajratiladi. |
+| YHQ javoblari | `yhq_quiz_attempts`, `yhq_quiz_items` | Faqat egasining `user_id` qiymati. Sinov va javob vaqti Toshkent sanasiga o'tkaziladi; faqat javoblar soni, to'g'ri va xato miqdori olinadi. Savol va tanlov matni AI ga yuborilmaydi. |
+| Mutolaa va sport | `reading_log`, `wellness_log` | O'qilgan sahifa/daqiqa, sport daqiqasi, charchoq va ixtiyoriy ekran vaqti alohida hisoblanadi. |
+
+Ma'lumot bo'lmagan bo'lim hisobotda `qayd yo'q` deb ko'rinadi. U boshqa bo'limlarning yig'indisiga ta'sir qilmaydi. AI ga shaxsiy soha jadvallarining xom qatorlari emas, tekshirilgan haftalik yig'indilari yuboriladi. `/review` oldin tasdiqlangan haftani qayta ochsa, saqlangan arxiv matnini ko'rsatadi; tasdiqlangan yozuvni qayta hisoblamaydi.
+
+Tekshiruv qaydi: [W08-L07 integratsion sinovi va v1.5](docs/w08_l07_test_natijalari.md). Natija demo +2R, ingliz tili 25 daqiqa, Germaniya 2027 bo'yicha bitta ochiq bosqich, YHQ 2 javobdan 1 to'g'ri/1 xato hamda sport 30 daqiqa sinov yozuvlari bilan taqqoslandi. Nemis tili bo'sh qoldirilgan ikkinchi sinovda `qayd yo'q` chiqdi, qolgan raqamlar o'zgarmagan. Bu avtomatik, vaqtinchalik baza va soxta Telegram bilan o'tkazilgan sinov; jonli Telegram, Gemini yoki tashqi manba aloqasini tasdiqlamaydi.

@@ -243,7 +243,7 @@ def test_noto_gri_sana_va_vaqt_rad_etiladi(sinov_bazasi):
 
 @pytest.fixture
 def bot_moduli(monkeypatch):
-    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456789:fake")
     monkeypatch.setenv("LLM_API_KEY", "sinov_kaliti_haqiqiy_emas")
     monkeypatch.setenv("ALLOWED_USER_ID", "7331001")
     monkeypatch.setenv("BOT_ACCESS_MODE", "public")

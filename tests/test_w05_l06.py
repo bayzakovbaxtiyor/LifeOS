@@ -3,7 +3,6 @@ import sys
 from datetime import date, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -86,7 +85,7 @@ def test_hemis_portali_uzilganda_mahalliy_jadval_va_reja_ishlaydi(sinov_bazasi, 
 
 @pytest.fixture
 def bot_moduli(monkeypatch):
-    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456789:fake")
     monkeypatch.setenv("LLM_API_KEY", "sinov_kaliti_haqiqiy_emas")
     monkeypatch.setenv("ALLOWED_USER_ID", "7331001")
     monkeypatch.setenv("BOT_ACCESS_MODE", "public")

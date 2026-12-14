@@ -7,15 +7,32 @@ venv/
 .env
 .env.*
 !.env.example
+credentials*.json
+client_secret*.json
+token*.json
+*.session
+*.session-journal
+*.sqlite
+*.sqlite3
+/.secrets/
 
 # Python cache
 __pycache__/
 *.py[cod]
 
 # Editor and system files
-.vscode/
+.vscode/*
+!.vscode/
+!.vscode/settings.json
+!.vscode/extensions.json
 .DS_Store
 Thumbs.db
+
+# Foydalanuvchining shaxsiy mahalliy ma'lumotlari
+data/daily_plan.txt
+data/profil.json
+data/qaydlar.txt
+data/tasks.json
 
 # SQLite bazasi va kunlik zaxiralar
 *.db
@@ -23,6 +40,8 @@ Thumbs.db
 *.db-wal
 *.db-shm
 data/backups/
+data/brain_vault/
+data/course_vault/
 data/exports/
 data/templates/*.docx
 data/*backup*

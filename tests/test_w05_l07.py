@@ -1,7 +1,8 @@
 import importlib
 import sys
-from datetime import date
+from datetime import date, datetime
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -11,7 +12,7 @@ import database
 
 @pytest.fixture
 def bot_moduli(monkeypatch):
-    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456789:fake")
     monkeypatch.setenv("LLM_API_KEY", "sinov_kaliti_haqiqiy_emas")
     monkeypatch.setenv("ALLOWED_USER_ID", "7331001")
     monkeypatch.setenv("BOT_ACCESS_MODE", "public")
@@ -68,10 +69,11 @@ def _foydalanuvchi_xabari(matn):
 
 
 def test_jadval_reja_tasdiq_bugungi_reja_oqimi(bot_moduli, sinov_bazasi, monkeypatch):
-    sana = "2026-12-08"
+    bugun = datetime.now(ZoneInfo("Asia/Tashkent")).date()
+    sana = bugun.isoformat()
     dars = database.add_class_schedule(
-        2, "09:00", "10:20", "Oliy matematika", "Ma'ruza",
-        valid_from="2026-12-01", db_path=sinov_bazasi,
+        bugun.isoweekday(), "09:00", "10:20", "Oliy matematika", "Ma'ruza",
+        valid_from=sana, db_path=sinov_bazasi,
     )
     database.add_academic_deadline(
         "Oliy matematika", "1-amaliy ish", "2026-12-20", "18:00",

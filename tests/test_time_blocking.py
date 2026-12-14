@@ -72,7 +72,7 @@ def test_ai_reja_vazifani_real_dars_oraliqlariga_joylaydi(sinov_bazasi, monkeypa
     monkeypatch.setattr(
         ai_planner,
         "_geminidan_json_olish",
-        lambda _sorov, _byudjet: ({
+        lambda _sorov, _byudjet, **_kwargs: ({
             "tasks": [{
                 "task_id": task["id"],
                 "duration_minutes": 30,

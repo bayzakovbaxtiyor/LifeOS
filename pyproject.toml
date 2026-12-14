@@ -1,0 +1,24 @@
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+extend-exclude = [".venv", ".git", ".pytest_cache", "data", "docs", "build", "dist"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+"ai_planner.py" = ["E402"]
+"ai_router.py" = ["E402"]
+"backup_database.py" = ["E402"]
+"daily_reminder.py" = ["E402"]
+"task_manager.py" = ["E402"]
+"telegram_bot.py" = ["E402"]
+"tests/test_ai_router.py" = ["E731"]
+
+[tool.ruff.format]
+quote-style = "preserve"
+indent-style = "space"
+line-ending = "auto"
+
+[tool.bandit]
+exclude_dirs = [".venv", ".git", ".pytest_cache", "data", "docs", "tests", "build", "dist"]
