@@ -16,7 +16,9 @@ class SoxtaTelegram:
         self.xabarlar.append((chat_id, text, kwargs))
 
 
-def test_72_soatlik_oyna_23_24_va_73_soatni_togri_ajratadi(sinov_bazasi):
+def test_72_soatlik_oyna_23_24_va_73_soatni_togri_ajratadi(sinov_bazasi, monkeypatch):
+    monkeypatch.setenv("ALLOWED_USER_ID", "7331001")
+    monkeypatch.setenv("TIMEZONE", "Asia/Tashkent")
     hozir = datetime(2026, 12, 7, 8, 0, tzinfo=HUDUD)
     bugun = hozir.date()
     tezkor = database.add_academic_deadline(
@@ -53,7 +55,9 @@ def test_72_soatlik_oyna_23_24_va_73_soatni_togri_ajratadi(sinov_bazasi):
     assert oddiy["id"] != uzoq["id"]
 
 
-def test_soatsiz_muddat_sana_bilan_chiqadi(sinov_bazasi):
+def test_soatsiz_muddat_sana_bilan_chiqadi(sinov_bazasi, monkeypatch):
+    monkeypatch.setenv("ALLOWED_USER_ID", "7331001")
+    monkeypatch.setenv("TIMEZONE", "Asia/Tashkent")
     hozir = datetime(2026, 12, 7, 8, 0, tzinfo=HUDUD)
     database.add_academic_deadline(
         "Adabiyot", "Soatsiz muddat", "2026-12-07", db_path=sinov_bazasi
