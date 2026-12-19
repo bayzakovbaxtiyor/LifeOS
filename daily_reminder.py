@@ -84,7 +84,9 @@ def _qolgan_vaqtni_formatlash(qolgan):
 def eslatma_xabarini_tayyorlash(now, db_path=database.DB_PATH, reminder_zone=None):
     """Bugungi darslar va kelasi 72 soatdagi ochiq muddatlar uchun matn va tugmalar yasaydi."""
     if reminder_zone is None:
-        _, _, _, reminder_zone = _sozlamalarni_olish(token_kerak=False)
+        _, owner_id, _, reminder_zone = _sozlamalarni_olish(token_kerak=False)
+    else:
+        _, owner_id, _, _ = _sozlamalarni_olish(token_kerak=False)
     mahalliy_now = _mahalliy_vaqtni_olish(now, reminder_zone)
     sana = mahalliy_now.date()
     chegara = mahalliy_now + timedelta(hours=ESLATMA_OYNASI_SOAT)
@@ -105,6 +107,29 @@ def eslatma_xabarini_tayyorlash(now, db_path=database.DB_PATH, reminder_zone=Non
         )
     else:
         qatorlar.append("Bugun uchun dars kiritilmagan.")
+
+    try:
+        warning_days = int(os.getenv("VIP_EXPIRY_WARNING_DAYS", "7").strip())
+    except ValueError as xato:
+        raise ReminderConfigurationError(
+            "VIP_EXPIRY_WARNING_DAYS 0 dan 90 gacha butun son bo'lishi kerak."
+        ) from xato
+    if not 0 <= warning_days <= 90:
+        raise ReminderConfigurationError(
+            "VIP_EXPIRY_WARNING_DAYS 0 dan 90 gacha bo'lishi kerak."
+        )
+    vip_yaqin = database.get_expiring_vip_subscribers(
+        owner_id,
+        as_of=sana.isoformat(),
+        days=warning_days,
+        db_path=db_path,
+    )
+    if vip_yaqin:
+        qatorlar.extend(["", "🔒 VIP obuna muddati yaqin (faqat egaga):"])
+        qatorlar.extend(
+            f"ID {row['id']} | {row['subscriber_label']} | tugash sanasi {row['expires_on']}"
+            for row in vip_yaqin
+        )
 
     yaqin = []
     for muddat in muddatlar:

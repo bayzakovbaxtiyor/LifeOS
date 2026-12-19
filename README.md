@@ -612,3 +612,150 @@ Bu misolda 30 daqiqalik sport va foydalanuvchi kiritgan 4/5 charchoq bahosi saql
 Ma'lumot bo'lmagan bo'lim hisobotda `qayd yo'q` deb ko'rinadi. U boshqa bo'limlarning yig'indisiga ta'sir qilmaydi. AI ga shaxsiy soha jadvallarining xom qatorlari emas, tekshirilgan haftalik yig'indilari yuboriladi. `/review` oldin tasdiqlangan haftani qayta ochsa, saqlangan arxiv matnini ko'rsatadi; tasdiqlangan yozuvni qayta hisoblamaydi.
 
 Tekshiruv qaydi: [W08-L07 integratsion sinovi va v1.5](docs/w08_l07_test_natijalari.md). Natija demo +2R, ingliz tili 25 daqiqa, Germaniya 2027 bo'yicha bitta ochiq bosqich, YHQ 2 javobdan 1 to'g'ri/1 xato hamda sport 30 daqiqa sinov yozuvlari bilan taqqoslandi. Nemis tili bo'sh qoldirilgan ikkinchi sinovda `qayd yo'q` chiqdi, qolgan raqamlar o'zgarmagan. Bu avtomatik, vaqtinchalik baza va soxta Telegram bilan o'tkazilgan sinov; jonli Telegram, Gemini yoki tashqi manba aloqasini tasdiqlamaydi.
+
+## W09-L01 Kontent navbati va egasi tasdig'i
+
+Nashr qoralamalari `content_queue` jadvalida egasining shaxsiy chatidan boshqariladi. Hozircha quyidagi to'rtta brend tanlanadi: `Hisobot`, `Dominant FX`, `Bayzak0f` va `Fiscaluxe`. Platforma turi, aniq kanal yoki manzil va vaqt mintaqasi ko'rsatilgan nashr vaqti majburiy.
+
+```text
+/post_draft Hisobot | telegram | @hisobot_kanali | 2027-01-15T19:00:00+05:00 | Haftalik xulosa | Tasdiqlangan ommaviy matn
+/post_queue
+/post_edit ID | @yangi_manzil | 2027-01-16T19:00:00+05:00 | Yangi sarlavha | Yangi matn
+```
+
+Qoralama oldindan ko'rinishida brend, platforma, kanal, Toshkent vaqtidagi reja va yakuniy matn ko'rsatiladi. Ommaviy maydonlar `title`, `body`, `hashtags` va `source_urls` bilan cheklanadi. Noma'lum maydonlar, jumladan sinovdagi maxfiy maydon, saqlanmaydi va ko'rinmaydi. Xuddi shu brend, platforma, manzil, matn va vaqtdagi faol qoralama takror yaratilmaydi.
+
+`Tasdiqlash` faqat egasi oldindan ko'rgan ayni versiyani tasdiqlaydi. Matn, manzil yoki vaqt tahrirlanganda versiya oshadi va oldingi tugma yaroqsiz bo'ladi. `Rad etish` e'lon qilish huquqini bermaydi. W09-L01 da tashqi nashr adapteri ulanmagan edi; W09-L02 da faqat Telegram sinov kanali uchun adapter qo'shildi. Jadval va o'tish qoidalari [ma'lumotlar sxemasi hujjatida](docs/database_schema.md) yozilgan.
+
+Sinov tafsilotlari [W09-L01 sinov qaydida](docs/w09_l01_test_natijalari.md) berilgan.
+
+## W09-L02 Hisobot kanaliga tasdiqli nashr
+
+`.env` fayliga `HISOBOT_TEST_CHANNEL_ID` qiymatini qo'shing. Qiymat `@kanal_nomi` yoki Telegram kanalining manfiy ID raqami bo'lishi mumkin. Botni sinov kanaliga post yozish huquqi bilan qo'shing; sozlama bo'lmasa qoralama tayyorlash va nashr qilish yopiq qoladi. Kanal manzili qoralamada ko'rsatiladi va tasdiqlashda o'sha sozlamaga tengligi tekshiriladi.
+
+```text
+/hisobot_kunlik Birinchi yutuq | Ikkinchi yutuq | Uchinchi yutuq
+/hisobot_haftalik
+/post_queue
+```
+
+Kunlik qoralama Toshkent sanasidagi `done` vazifalar sonini umumiy vazifalar jadvalidan oladi va faqat buyruqda egasi kiritgan 1–3 yutuqni qo'shadi. Vazifalar jadvalida hozircha muallif ID si yo'q; shu sabab son umumiy jadval uchun, faqat egasining vazifalari uchun emas. `daily_notes` yoki boshqa xom shaxsiy qaydlar o'qilmaydi. Haftalik qoralama faqat oxirgi tasdiqlangan `/review` yozuvidagi AI xulosasini oladi; javoblar JSON va kunlik qaydlar postga qo'shilmaydi. Qoralamada manba va sana ham ko'rsatiladi.
+
+Qoralama egasining shaxsiy chatida yakuniy matn va sinov kanali bilan chiqadi. `Tahrirlash` eski tasdiqni darhol bekor qiladi; yangi matnni `/post_edit ID | manzil | ISO vaqt | sarlavha | matn` bilan kiriting. `Bekor qilish` qoralamani nashrga yaroqsiz qiladi. `Tasdiqlash` tugmasi belgilangan vaqti kelgan qoralamani faqat `HISOBOT_TEST_CHANNEL_ID` kanaliga bir marta yuboradi. Telegram qaytargan `message_id` `content_queue.external_message_id` maydonida saqlanadi va `/post_queue` da ko'rinadi.
+
+Takroriy kunlik buyruq va bir xil haftalik tahlil manba kaliti bilan dublikat bo'lmaydi. Har bir post uchun alohida nashr urinishi saqlanadi; javob noaniq bo'lsa bot qayta yubormaydi va egaga kanalni qo'lda tekshirishni aytadi. Kelajak vaqtli qoralamani vaqti kelmaguncha tasdiqlab bo'lmaydi; avtomatik rejalashtirilgan yuborish bu bosqichga kirmaydi. Jonli sinov uchun bot sinov kanalida post yozish huquqiga ega bo'lishi, keyin egasi post qoralamasini ko'rib tasdiqlashi kerak.
+
+W09-L02 sinovlari va ochiq tashqi talablar: [sinov qaydi](docs/w09_l02_test_natijalari.md).
+
+## W09-L03 Dominant FX demo va VIP obunalar
+
+`.env` faylingizga alohida `DOMINANT_FX_OPEN_TEST_CHANNEL_ID` va `DOMINANT_FX_VIP_TEST_CHANNEL_ID` manzillarini kiriting. Ular `@kanal_nomi` yoki Telegram kanalining manfiy ID raqami bo'lishi mumkin; qiymatlar bir-biridan farq qilishi shart. Bot ikkala test kanalida xabar yuborish huquqiga ega bo'lsin. Ushbu bo'lim uchun haqiqiy `.env` faylini tahrirlamang va kalitlarni chatga yubormang.
+
+```text
+/dfx_demo vip | EURUSD | hajm tahlili | 2026-12-16T18:30:00+05:00 | demo grafik | Hajm oshganini kuzatdim | Hajm va narxni solishtirishni o'rgandim | - | -
+/dfx_demo ochiq | EURUSD | hajm tahlili | 2026-12-16T18:30:00+05:00 | demo grafik | Hajm oshganini kuzatdim | Hajm va narxni solishtirishni o'rgandim | 1.05 | yuqoriga
+```
+
+Maydonlar tartibi: kanal turi, bozor vositasi, tahlil turi, muallif qayd etgan vaqt, manba, kuzatuv, o'quv izohi, ixtiyoriy kirish narxi va ixtiyoriy yo'nalish. Narx yoki yo'nalish berilmasa `-` kiriting; bu qatorlar qoralama va AI so'roviga qo'shilmaydi. AI faqat kuzatuv va o'quv izohini tahrirlaydi, yangi fakt, raqam, narx, yo'nalish, prognoz yoki tavsiya qo'shmaydi. Har bir post faqat demo o'quv kuzatuvi bo'lib qoladi. Oldindan ko'rishda kanal turi va manzili ko'rsatiladi. Egasi tasdiqlagandan keyin post aynan mos ochiq yoki VIP test kanaliga bir marta yuboriladi; Telegram xabar ID si navbatda saqlanadi.
+
+VIP yozuvlari alohida jadvalda turadi va egasining shaxsiy chatidan boshqariladi:
+
+```text
+/vip_add Obunachi belgisi | YYYY-MM-DD
+/vip_list
+/vip_update ID | YYYY-MM-DD | faol/to'xtat/bekor
+```
+
+Obunachi ismi o'rniga maxfiy bo'lmagan ichki belgi kiriting. `/vip_list` va yaqin tugash eslatmalari faqat egaga ko'rinadi; obunachi ma'lumoti ommaviy postga, AI so'roviga yoki jurnalga qo'shilmaydi. `VIP_EXPIRY_WARNING_DAYS` standart holatda 7 kun. `daily_reminder.py` egasiga ertalabki shaxsiy eslatmada shu oynaga tushgan faol obunalarni ko'rsatadi. Sinovlar soxta Telegram va vaqtinchalik SQLite bazasi bilan bajariladi; jonli nashr uchun `.env` sozlamalari, kanalga bot qo'shish va egasining tasdig'i talab qilinadi.
+
+W09-L03 tekshiruv natijalari: [sinov qaydi](docs/w09_l03_test_natijalari.md).
+
+## W09-L04 Bayzak0f ovoz kartasi va shaxsiy post qoralamasi
+
+Ovoz kartasini tuzish uchun muallifning o'zi yozgan uchta postni bittadan shaxsiy chatda yuboring:
+
+```text
+/uslub_namuna Birinchi o'zingiz yozgan post matni...
+/uslub_namuna Ikkinchi o'zingiz yozgan post matni...
+/uslub_namuna Uchinchi o'zingiz yozgan post matni...
+/uslub
+/post bayzak0f Bugun birinchi botimni sinadim
+```
+
+Namunalar faqat uchalasi kelguncha bot xotirasida vaqtincha turadi. Ular bazaga yozilmaydi va AI provayderiga yuborilmaydi. Bazada faqat murojaat shakli, ruxsat etilgan odatiy uslubiy iboralar, jumla uzunligi hamda savol/undov ishlatilgani kabi umumiy belgilar saqlanadi. Uslubiy iboralar xavfsiz ro'yxat bilan cheklangan; shu sabab namunalardagi ism, joy, sana, g'oya va boshqa shaxsiy tafsilotlar kartaga o'tmaydi. `/uslub_tozalash` saqlangan kartani hamda kutayotgan namunalarni o'chiradi.
+
+`/post` uchun AI ga faqat yangi g'oya va umumlashtirilgan ovoz kartasi yuboriladi. So'rov `sensitive` deb belgilanadi va boshqa provayderga o'tishga ruxsat bermaydi. Qoralama bitta jumla, o'zbek lotin yozuvi, berilgan g'oyadagi mazmun va kiritilgan raqamlar bo'yicha tekshiriladi; yangi voqea yoki fakt aniqlansa qoralama navbatga tushmaydi. Egasi oldindan ko'rinishdagi `Tahrirlash`, `Tasdiqlash` yoki `Bekor qilish` tugmalaridan foydalanadi. Tahrirlangan Bayzak0f matnini `/post_edit ID | yangi matn` bilan yuboring. Har tahrir yangi versiya yaratib, eski tugmani yaroqsiz qiladi. Tasdiqdan so'ng matn faqat `content_queue` ichki arxivida `approved` bo'ladi; hech bir kanalga yuborilmaydi. Boshqa nashr adapterlari ichki platformani qabul qilmaydi.
+
+Bayzak0f buyruqlari faqat egasining shaxsiy chatida ishlaydi. Bot sinovi vaqtinchalik SQLite bazasi va soxta Telegram bilan avtomatlashtiriladi; jonli Telegram oqimi bu qayd bilan tasdiqlanmaydi.
+
+W09-L04 tekshiruv natijalari: [sinov qaydi](docs/w09_l04_test_natijalari.md).
+
+## W09-L05 Fiscaluxe uchun uch platformali media qoralamalari
+
+`/media` egasining W07-L03 dagi ruxsati tasdiqlangan `news` dayjest yozuvlarini ko'rsatadi. Manbada asl havola, nashr sanasi, mazmunli xulosa va alohida `Tekshirilgan raqamlar: ...` qatori bo'lishi kerak. Ushbu qatorga faqat egasi asl manbadan tekshirgan raqamlarni kiriting. Ruxsat manbasi yo'q yoki bekor bo'lgan yozuv ishlatilmaydi.
+
+```text
+/media
+/media 14 | karusel | shorts | 2026-12-20T19:00:00+05:00 | 2026-12-20T20:00:00+05:00 | 2026-12-20T21:00:00+05:00
+/media_holat 3
+/post_edit 41 | Muallif tahrir qilgan yangi matn
+```
+
+`/media` buyrug'idagi `14` ruxsatli manba ID si. Instagram uchun `karusel` yoki `reels`, YouTube uchun `shorts` yoki `video5` tanlanadi. Uch vaqt har platforma uchun mustaqil va vaqt mintaqasi bilan ISO shaklida beriladi. Dastur uchta alohida `content_queue` yozuvini va ularni bog'laydigan bitta kampaniya yozuvini yagona tranzaksiyada yaratadi. Har qoralamada manba havolasi va nashr sanasi saqlanadi. AI faqat W07 xulosasidagi tekshirilgan raqamlarni ishlata oladi; javobdagi yangi raqam rad etilib, qoralama saqlanmaydi.
+
+Karusel 5–7 slayddan iborat. Reels taxminan 45 soniyaga mo'ljallanib 350–850 belgi oralig'ida bo'ladi; YouTube Shorts 900 belgidan oshmaydi, besh daqiqalik ssenariy 2400–2700 belgi bo'ladi. Har uch matnda kamida bitta aynan bir xil tekshirilgan raqam bo'lishi shart. Avtomatik qo'shilgan slayd tartib raqamlari fakt raqami hisoblanmaydi.
+
+Telegram, Instagram va YouTube oldindan ko'rinishlari alohida xabarlarda chiqadi. Har birining `Tahrirlash`, `Tasdiqlash` va `Bekor qilish` tugmasi faqat o'sha platforma yozuviga ta'sir qiladi. Tasdiqdan oldin manba ruxsati yana tekshiriladi. Platforma ulanishlari bu darsda sozlanmagan: tasdiq faqat `approved` holatini qayd etadi va hech qanday kanalga post yubormaydi. Qoralamani tahrirlashda `/post_edit ID | yangi matn` manba havolasi va tekshirilgan raqamlar ro'yxatini saqlab qoladi.
+
+W09-L05 tekshiruv natijalari: [sinov qaydi](docs/w09_l05_test_natijalari.md).
+
+## W09-L06 Kontent kalendari va media vaqt byudjeti
+
+`/content_calendar [YYYY-MM-DD]` Toshkent vaqti bo'yicha tanlangan haftadagi postlarni, kanal yoki platformani, nashr vaqtini, holatini va alohida rejalashtirilgan tayyorlov blokini ko'rsatadi. Sana berilmasa joriy hafta chiqadi. Tayyorlov bloki `data/lifeos.db` bazasidagi universitet darslari, qo'lda band vaqtlar, tasdiqlangan kunlik reja bloklari va boshqa media tayyorlovlari bilan birga band vaqt sifatida tekshiriladi.
+
+Avval haftalik tayyorlov daqiqasi chegarasini dushanba sanasi bilan belgilang. So'ng post ID si, tayyorlash davomiyligi, xohlasangiz eng erta sana va kundalik bo'sh vaqt oralig'ini bering:
+
+```text
+/media_budget 2026-12-21 | 180
+/media_prepare 41 | 30 | 2026-12-21 | 08:00-22:00
+/content_calendar 2026-12-21
+/content_move 41 | 2026-12-22T19:00:00+05:00
+```
+
+`/media_prepare` sana va vaqt oralig'i berilmasa bugundan boshlab, har kuni 08:00–22:00 oralig'idan nashr vaqtidan oldingi eng yaqin mos bo'sh intervalni tanlaydi. Dars yoki boshqa band vaqt kesishsa keyingi bo'sh interval ko'rib chiqiladi. Haftalik chegaradan oshadigan ajratish saqlanmaydi va oshish miqdori ko'rsatiladi. Media tayyorlov bloklari `/plan` bo'sh vaqt hisobiga ham qo'shiladi. Qoralama rad etilsa yoki bekor qilinsa uning kelajakdagi tayyorlov vaqti va byudjet bandi ozod qilinadi.
+
+`/content_move` nashr vaqtini Asia/Tashkent vaqt mintaqasi qo'shilgan ISO shaklida oladi. Nashr tayyorlov tugashidan oldinga qo'yilmaydi. Vaqt o'zgarsa yangi nusxa yaratiladi va oldingi tasdiq bekor bo'ladi; nashrdan oldin yangi ko'rinish qayta tasdiqlanadi. Kalendar haftasi nashr yoki tayyorlov sanasi shu haftaga tushgan postlarni ko'rsatadi.
+
+W09-L06 tekshiruv natijalari: [sinov qaydi](docs/w09_l06_test_natijalari.md).
+
+## W09-L07 v1.6 nashr navbati, noaniq natijani tekshirish va tiklash
+
+Nashrga ruxsat berilgan Telegram postlari uchun SQLite navbatida bitta jarayon yuborish urinishini egallaydi. Qayta bosilgan yoki eskirgan tasdiq eski qoralamani yubormaydi. Yuborish vaqtidagi aloqa uzilishi, Telegram xatosi yoki dastur jarayoni to'xtashi natijani noaniq qoldirishi mumkin. Bunday holat `/post_queue` da `tekshirish kerak` deb ko'rsatiladi va LifeOS o'zi qayta yubormaydi.
+
+Egasining shaxsiy chatida ko'rsatilgan manzilni ochib, post bor-yo'qligini tekshiring:
+
+```text
+/post_check 41
+/post_check 41 | 1 | yuborildi | 154
+/post_check 41 | 1 | yuborilmadi
+/post_retry 41
+```
+
+Post topilsa `/post_check ID | urinish | yuborildi | Telegram_xabar_ID` shaklida haqiqiy xabar ID sini kiriting. LifeOS xabar ID si, urinish raqami, natija, tekshirgan egani va qoralama ID hamda versiyasini bog'lab saqlaydi; navbat `e'lon qilingan` holatiga o'tadi. Post topilmasa `/post_check ID | urinish | yuborilmadi` deb qayd qiling. Bu amal postni yubormaydi; u egasining qarorini tarixga yozadi va keyingi yuborishga yo'l ochadi. Faqat kanalni yana tekshirib, ongli ravishda tanlaganingizdan so'ng `/post_retry ID` ni yuboring. Har bir yangi urinish yangi raqam oladi. Eskirgan urinish raqami bilan berilgan qaror rad etiladi.
+
+Qayta tiklash tartibi:
+
+1. Yangi sxemani ishga tushirishdan oldin `python backup_database.py` buyrug'i bilan bazani zaxiralang.
+2. LifeOS yoki rejalashtirilgan vazifalarni vaqtincha to'xtating. Kerakli zaxira faylini alohida tekshiruv bazasiga tiklang:
+
+```powershell
+python backup_database.py --restore .\data\backups\lifeos_2026-12-18.db --to .\data\lifeos_restore_check.db
+python -c "import sqlite3; c=sqlite3.connect(r'data/lifeos_restore_check.db'); print(c.execute('PRAGMA integrity_check').fetchone()[0]); c.close()"
+```
+
+3. Natija `ok` bo'lsa, LifeOS'ni shu alohida faylga yo'naltirib ishga tushiring va `content_queue` hamda `content_publication_attempts` yozuvlarini tekshiring. Tiklash kerak deb topilsa, xizmatni to'xtatib turing va hozirgi `data/lifeos.db` faylini boshqa nom bilan saqlang. So'ng faqat tekshirilgan zaxira faylini asosiy manzilga ko'chiring. `LIFEOS_DB_PATH` boshqa manzilni ko'rsatsa, o'sha manzildan foydalaning. `backup_database.py --restore` asosiy bazani to'g'ridan-to'g'ri almashtirmaydi.
+
+Hisobot va Dominant FX nashri faqat sozlangan Telegram sinov manzillariga boradi. Dominant FX ochiq va VIP manzillari alohida bo'lishi shart. Bayzak0f tasdig'i ichki arxiv uchun, Fiscaluxe tasdig'i esa platformalar bo'yicha alohida holat qaydi uchun ishlaydi; ular Telegram, Instagram yoki YouTube ga yubormaydi. Ushbu relizda haqiqiy Telegram kanaliga yuborish va Instagram/YouTube ulanishi jonli tekshirilmadi.
+
+v1.6 integratsion natijalari va ochiq ulanishlar: [reliz qaydi](docs/v1.6_release_notes.md).
+W09-L07 sinov dalillari: [integratsion sinov qaydi](docs/w09_l07_test_natijalari.md).

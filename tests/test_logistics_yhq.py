@@ -26,7 +26,7 @@ def test_migratsiya_20_logistika_va_o_n_savolli_manbali_bankni_takror_kiritmaydi
                 ("logistics_modules", "logistics_vocab_links", "yhq_quiz_attempts", "yhq_quiz_items"),
             )
         }
-    assert versions[-1] == 21
+    assert versions[-1] == 28
     assert count == 10
     assert tables == {"logistics_modules", "logistics_vocab_links", "yhq_quiz_attempts", "yhq_quiz_items"}
     assert database.get_yhq_question_count(db_path=sinov_bazasi) == 10

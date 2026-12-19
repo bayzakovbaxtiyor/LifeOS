@@ -45,7 +45,7 @@ def test_migratsiya_19_milestone_va_xat_jadvallarini_takror_yaratmaydi(sinov_baz
                 ("program_milestones", "wat_employer_letter_drafts"),
             )
         }
-    assert versions[-1] == 21
+    assert versions[-1] == 28
     assert tables == {"program_milestones", "wat_employer_letter_drafts"}
 
 

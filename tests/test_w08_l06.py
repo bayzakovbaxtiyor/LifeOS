@@ -26,7 +26,7 @@ def test_21_migratsiya_mutolaa_va_salomatlik_jadvallarini_idempotent_yaratadi(si
             )
         }
 
-    assert versions[-1] == 21
+    assert versions[-1] == 28
     assert tables == {"reading_log", "wellness_log"}
 
 

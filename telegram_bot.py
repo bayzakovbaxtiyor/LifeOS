@@ -29,6 +29,12 @@ import live_check
 import language_learning
 import work_travel
 import logistics_yhq
+import content_queue
+import publisher
+import dominant_fx
+import voice_card
+import fiscaluxe_media
+import media_calendar
 from ai_planner import (
     AIPlannerError,
     ai_togaragi_konspektini_tuzish,
@@ -85,6 +91,8 @@ PENDING_AI_CLUB_NOTES = {}
 PENDING_AI_CLUB_NOTES_LOCK = threading.Lock()
 PENDING_BRAIN_DRAFTS = {}
 PENDING_BRAIN_DRAFTS_LOCK = threading.Lock()
+PENDING_VOICE_SAMPLES = {}
+PENDING_VOICE_SAMPLES_LOCK = threading.Lock()
 AI_SOROV_COOLDOWN_SECONDS = 20
 AI_SOROV_LOCK = threading.Lock()
 AI_SOROVLAR_FAOL = set()
@@ -157,6 +165,20 @@ def ruxsat_yoq(message):
 
 def eslatma_egasimi(user_id):
     return ALLOWED_USER_ID.isdigit() and str(user_id) == ALLOWED_USER_ID
+
+
+def kontent_egasiga_ruxsat_bormi(message):
+    """Ommaviy nashr navbatini faqat egasining shaxsiy chatida ochadi."""
+    if not eslatma_egasimi(message.from_user.id):
+        ruxsat_yoq(message)
+        return False
+    if (
+        getattr(message.chat, "type", None) != "private"
+        or message.chat.id != message.from_user.id
+    ):
+        bot.reply_to(message, "Kontent navbati faqat egasining shaxsiy chatida ishlaydi.")
+        return False
+    return True
 
 
 def _forum_thread_id(message):
@@ -1626,6 +1648,1277 @@ def sayr_taklifi_tugmasi_bosilganda(call):
         bot.answer_callback_query(call.id, str(xato), show_alert=True)
 
 
+def _kontent_tasdiq_klaviaturasi(item):
+    if item["status"] != "pending_approval" or not item.get("confirmation_token"):
+        return None
+    nashr_tasdig_i = item.get("source_type") in {"daily_report", "weekly_review"} or (
+        item.get("brand") == "Dominant FX"
+        and item.get("channel_type") in {"open", "vip"}
+    ) or (
+        item.get("brand") == "Bayzak0f" and item.get("platform") == "internal"
+    ) or (
+        item.get("brand") == "Fiscaluxe"
+        and item.get("platform") in {"telegram", "instagram", "youtube"}
+    )
+    if nashr_tasdig_i:
+        markup = InlineKeyboardMarkup(row_width=3)
+        markup.add(
+            InlineKeyboardButton(
+                "Tahrirlash",
+                callback_data=(
+                    f"cq:e:{item['id']}:{item['version']}:{item['confirmation_token']}"
+                ),
+            ),
+            InlineKeyboardButton(
+                "Tasdiqlash",
+                callback_data=(
+                    f"cq:a:{item['id']}:{item['version']}:{item['confirmation_token']}"
+                ),
+            ),
+            InlineKeyboardButton(
+                "Bekor qilish",
+                callback_data=(
+                    f"cq:c:{item['id']}:{item['version']}:{item['confirmation_token']}"
+                ),
+            ),
+        )
+        return markup
+    markup = InlineKeyboardMarkup(row_width=2)
+    markup.add(
+        InlineKeyboardButton("Tasdiqlash", callback_data=(
+            f"cq:a:{item['id']}:{item['version']}:{item['confirmation_token']}"
+        )),
+        InlineKeyboardButton("Rad etish", callback_data=(
+            f"cq:r:{item['id']}:{item['version']}:{item['confirmation_token']}"
+        )),
+    )
+    return markup
+
+
+def _kontent_qoralamasini_javob_qilish(message, item, izoh=None):
+    matn = content_queue.tasdiq_matnini_korsatish(item)
+    if izoh:
+        matn = f"{matn}\n\n{izoh}"
+    bot.reply_to(message, matn, reply_markup=_kontent_tasdiq_klaviaturasi(item))
+
+
+@bot.message_handler(commands=["dfx_demo"])
+def dominant_fx_demo_qoralamasini_yaratish(message):
+    if not kontent_egasiga_ruxsat_bormi(message):
+        return
+    matn = re.sub(
+        r"^/dfx_demo(?:@\w+)?(?:\s+|$)", "", message.text or "",
+        count=1, flags=re.IGNORECASE,
+    ).strip()
+    maydonlar = [qism.strip() for qism in matn.split("|", 8)]
+    if len(maydonlar) != 9:
+        bot.reply_to(
+            message,
+            "Kiritish tartibi:\n"
+            "/dfx_demo ochiq yoki vip | bozor vositasi | tahlil turi | "
+            "YYYY-MM-DDTHH:MM:SS+05:00 | manba | muallif kuzatuvi | "
+            "o'quv izohi | kirish narxi yoki - | yo'nalish yoki -\n"
+            "Misol: /dfx_demo vip | EURUSD | hajm tahlili | "
+            "2026-12-16T18:30:00+05:00 | demo grafik | "
+            "Hajm oshganini kuzatdim | Hajm va narxni solishtirishni o'rgandim | - | -",
+        )
+        return
+    kanal_turi = maydonlar[0].casefold()
+    if kanal_turi in {"ochiq", "open"}:
+        kanal_turi = "open"
+    elif kanal_turi in {"vip", "yopiq"}:
+        kanal_turi = "vip"
+    else:
+        bot.reply_to(message, "Kanal turi ochiq yoki vip bo'lishi kerak.")
+        return
+
+    ruxsat, kutish_soni = ai_sorovga_ruxsat_olish(message.from_user.id)
+    if not ruxsat:
+        bot.reply_to(message, ai_kutish_matni(kutish_soni))
+        return
+    try:
+        item = dominant_fx.demo_qoralama_yaratish(
+            egasi_id=message.from_user.id,
+            kanal_turi=kanal_turi,
+            instrument=maydonlar[1],
+            tahlil_turi=maydonlar[2],
+            qayd_vaqti=maydonlar[3],
+            manba=maydonlar[4],
+            muallif_kuzatuvi=maydonlar[5],
+            oqish_izohi=maydonlar[6],
+            kirish_narxi=maydonlar[7],
+            yonalish=maydonlar[8],
+            db_path=database.DB_PATH,
+        )
+    except (dominant_fx.DominantFXError, publisher.PublisherError, ValueError) as xato:
+        bot.reply_to(message, f"Dominant FX qoralamasi tayyorlanmadi: {xato}")
+        return
+    except database.DatabaseError as xato:
+        baza_xatosini_qayd_et(xato, "dominant_fx_demo_qoralamasi")
+        bot.reply_to(message, "Dominant FX qoralamasi hozir saqlanmadi. Keyinroq qayta urinib ko'ring.")
+        return
+    finally:
+        ai_sorov_yakunlandi(message.from_user.id)
+
+    holat = (
+        "Matnni ko'rib chiqing. Tasdiqlash tugmasi faqat ko'rsatilgan test kanaliga yuboradi."
+        if item["status"] == "pending_approval"
+        else f"Bu demo qoralama oldin yaratilgan. Joriy holati: {content_queue.HOLAT_NOMLARI.get(item['status'], item['status'])}."
+    )
+    _kontent_qoralamasini_javob_qilish(message, item, holat)
+
+
+@bot.message_handler(commands=["vip_add"])
+def vip_obunachisini_qoshish(message):
+    if not kontent_egasiga_ruxsat_bormi(message):
+        return
+    matn = re.sub(
+        r"^/vip_add(?:@\w+)?(?:\s+|$)", "", message.text or "",
+        count=1, flags=re.IGNORECASE,
+    ).strip()
+    maydonlar = [qism.strip() for qism in matn.split("|", 1)]
+    if len(maydonlar) != 2:
+        bot.reply_to(message, "Kiritish tartibi: /vip_add obunachi belgisi | YYYY-MM-DD")
+        return
+    try:
+        if maydonlar[1] < datetime.now(ZoneInfo("Asia/Tashkent")).date().isoformat():
+            raise ValueError("Obuna tugash sanasi bugundan oldin bo'lmasligi kerak.")
+        row = database.add_vip_subscriber(
+            message.from_user.id, maydonlar[0], maydonlar[1], db_path=database.DB_PATH
+        )
+    except ValueError as xato:
+        bot.reply_to(message, f"VIP obuna qayd qilinmadi: {xato}")
+        return
+    except database.DatabaseError as xato:
+        baza_xatosini_qayd_et(xato, "vip_obunachisini_qoshish")
+        bot.reply_to(message, "VIP obuna hozir qayd qilinmadi. Keyinroq qayta urinib ko'ring.")
+        return
+    bot.reply_to(message, f"VIP obuna qayd qilindi: ID {row['id']} | tugash sanasi {row['expires_on']}.")
+
+
+@bot.message_handler(commands=["vip_list"])
+def vip_obunalarini_korsatish(message):
+    if not kontent_egasiga_ruxsat_bormi(message):
+        return
+    bugun = datetime.now(ZoneInfo("Asia/Tashkent")).date().isoformat()
+    try:
+        rows = database.get_vip_subscribers(
+            message.from_user.id, as_of=bugun, db_path=database.DB_PATH
+        )
+        days = int(os.getenv("VIP_EXPIRY_WARNING_DAYS", "7").strip())
+        if not 0 <= days <= 90:
+            raise ValueError("VIP_EXPIRY_WARNING_DAYS 0 dan 90 gacha bo'lishi kerak.")
+        expiring = {
+            row["id"] for row in database.get_expiring_vip_subscribers(
+                message.from_user.id, as_of=bugun, days=days, db_path=database.DB_PATH
+            )
+        }
+    except (ValueError, database.DatabaseError) as xato:
+        if isinstance(xato, database.DatabaseError):
+            baza_xatosini_qayd_et(xato, "vip_obunalarini_olish")
+        bot.reply_to(message, f"VIP obunalarini hozir olib bo'lmadi: {xato}")
+        return
+    if not rows:
+        bot.reply_to(message, "VIP obunalar ro'yxati bo'sh. Qo'shish: /vip_add belgi | YYYY-MM-DD")
+        return
+    holatlar = {
+        "active": "faol", "paused": "vaqtincha to'xtatilgan",
+        "cancelled": "bekor qilingan", "expired": "muddati o'tgan",
+    }
+    qatorlar = ["VIP obunalar (faqat egaga ko'rinadi):"]
+    for row in rows:
+        ogohlantirish = " | muddati yaqin" if row["id"] in expiring else ""
+        qatorlar.append(
+            f"ID {row['id']} | {row['subscriber_label']} | {row['expires_on']} | "
+            f"{holatlar[row['status']]}{ogohlantirish}"
+        )
+    qatorlar.append("Yangilash: /vip_update ID | YYYY-MM-DD | faol/to'xtat/bekor")
+    for tartib, bolak in enumerate(telegram_matnni_bolaklash("\n".join(qatorlar))):
+        qism = bolak if tartib == 0 else f"VIP obunalar (davomi):\n{bolak}"
+        bot.reply_to(message, qism)
+
+
+@bot.message_handler(commands=["vip_update"])
+def vip_obunasini_yangilash(message):
+    if not kontent_egasiga_ruxsat_bormi(message):
+        return
+    matn = re.sub(
+        r"^/vip_update(?:@\w+)?(?:\s+|$)", "", message.text or "",
+        count=1, flags=re.IGNORECASE,
+    ).strip()
+    maydonlar = [qism.strip() for qism in matn.split("|", 2)]
+    if len(maydonlar) != 3 or not maydonlar[0].isdigit():
+        bot.reply_to(message, "Kiritish tartibi: /vip_update ID | YYYY-MM-DD | faol/to'xtat/bekor")
+        return
+    holat = {
+        "faol": "active",
+        "to'xtat": "paused",
+        "bekor": "cancelled",
+    }.get(maydonlar[2].casefold())
+    if holat is None:
+        bot.reply_to(message, "Obuna holati faol, to'xtat yoki bekor bo'lishi kerak.")
+        return
+    try:
+        if holat == "active" and maydonlar[1] < datetime.now(ZoneInfo("Asia/Tashkent")).date().isoformat():
+            raise ValueError("Muddati o'tgan yozuvni faol qilishdan oldin yangi tugash sanasini kiriting.")
+        row = database.update_vip_subscriber(
+            int(maydonlar[0]), message.from_user.id,
+            expires_on=maydonlar[1], status=holat, db_path=database.DB_PATH,
+        )
+    except ValueError as xato:
+        bot.reply_to(message, f"VIP obuna yangilanmadi: {xato}")
+        return
+    except database.DatabaseError as xato:
+        baza_xatosini_qayd_et(xato, "vip_obunasini_yangilash")
+        bot.reply_to(message, "VIP obuna hozir yangilanmadi. Keyinroq qayta urinib ko'ring.")
+        return
+    if row is None:
+        bot.reply_to(message, "Bu ID bo'yicha egaga tegishli VIP obuna topilmadi.")
+        return
+    holat_nomi = {
+        "active": "faol",
+        "paused": "to'xtatilgan",
+        "cancelled": "bekor qilingan",
+        "expired": "muddati o'tgan",
+    }
+    bot.reply_to(
+        message,
+        f"VIP obuna yangilandi: ID {row['id']} | {row['expires_on']} | {holat_nomi[row['status']]}."
+    )
+
+
+@bot.message_handler(commands=["uslub_namuna"])
+def bayzak0f_uslub_namunasini_qabul_qilish(message):
+    if not kontent_egasiga_ruxsat_bormi(message):
+        return
+    namuna = re.sub(
+        r"^/uslub_namuna(?:@\w+)?(?:\s+|$)", "", message.text or "",
+        count=1, flags=re.IGNORECASE,
+    )
+    try:
+        namuna = voice_card.namuna_matnini_tekshirish(namuna)
+    except ValueError as xato:
+        bot.reply_to(
+            message,
+            f"{xato} Bitta o'zingiz yozgan postni yuboring. "
+            "Xom namuna vaqtincha xotirada turadi va bazaga yozilmaydi.",
+        )
+        return
+
+    kalit = (message.chat.id, message.from_user.id)
+    with PENDING_VOICE_SAMPLES_LOCK:
+        namunalar = PENDING_VOICE_SAMPLES.setdefault(kalit, [])
+        namunalar.append(namuna)
+        soni = len(namunalar)
+        if soni == 3:
+            PENDING_VOICE_SAMPLES.pop(kalit, None)
+            yakuniy_namunalar = tuple(namunalar)
+        else:
+            yakuniy_namunalar = None
+    if yakuniy_namunalar is None:
+        bot.reply_to(
+            message,
+            f"{soni}/3 namuna qabul qilindi. Keyingi o'zingiz yozgan postingizni "
+            "/uslub_namuna buyrug'i bilan yuboring. Namunalar faqat vaqtincha xotirada turadi.",
+        )
+        return
+
+    try:
+        profil = voice_card.uslub_kartasini_tuzish(yakuniy_namunalar)
+        database.save_voice_style_profile(
+            message.from_user.id, profil, sample_count=3, db_path=database.DB_PATH
+        )
+    except (ValueError, database.DatabaseError) as xato:
+        if isinstance(xato, database.DatabaseError):
+            baza_xatosini_qayd_et(xato, "bayzak0f_uslub_kartasini_saqlash")
+            bot.reply_to(message, "Uslub kartasi hozir saqlanmadi. Uchta namunani qayta yuboring.")
+        else:
+            bot.reply_to(message, f"Uslub kartasi tuzilmadi: {xato}")
+        return
+    bot.reply_to(
+        message,
+        "Bayzak0f uslub kartasi uchta postingizdan tuzildi. Xom postlar saqlanmadi; "
+        "faqat murojaat shakli, ruxsatli uslubiy iboralar, jumla uzunligi va tinish belgisi "
+        "haqidagi umumiy belgilar bazaga yozildi.\n\n"
+        f"{voice_card.uslub_kartasi_matni(profil)}",
+    )
+
+
+@bot.message_handler(commands=["uslub"])
+def bayzak0f_uslub_kartasini_korsatish(message):
+    if not kontent_egasiga_ruxsat_bormi(message):
+        return
+    try:
+        yozuv = database.get_voice_style_profile(message.from_user.id, db_path=database.DB_PATH)
+    except database.DatabaseError as xato:
+        baza_xatosini_qayd_et(xato, "bayzak0f_uslub_kartasini_olish")
+        bot.reply_to(message, "Uslub kartasini hozir olib bo'lmadi. Keyinroq qayta urinib ko'ring.")
+        return
+    if yozuv is None:
+        bot.reply_to(message, "Uslub kartasi yo'q. Uchta postni /uslub_namuna bilan kiriting.")
+        return
+    bot.reply_to(
+        message,
+        "Bayzak0f uslub kartasi (3 ta namunadan; xom postlar saqlanmagan):\n\n"
+        + voice_card.uslub_kartasi_matni(yozuv["profile"]),
+    )
+
+
+@bot.message_handler(commands=["uslub_tozalash"])
+def bayzak0f_uslub_kartasini_tozalash(message):
+    if not kontent_egasiga_ruxsat_bormi(message):
+        return
+    kalit = (message.chat.id, message.from_user.id)
+    with PENDING_VOICE_SAMPLES_LOCK:
+        PENDING_VOICE_SAMPLES.pop(kalit, None)
+    try:
+        ochirildi = database.delete_voice_style_profile(message.from_user.id, db_path=database.DB_PATH)
+    except database.DatabaseError as xato:
+        baza_xatosini_qayd_et(xato, "bayzak0f_uslub_kartasini_ochirish")
+        bot.reply_to(message, "Uslub kartasini hozir o'chirib bo'lmadi. Keyinroq qayta urinib ko'ring.")
+        return
+    bot.reply_to(
+        message,
+        "Vaqtinchalik namunalar xotiradan tozalandi. "
+        + ("Uslub kartasi ham o'chirildi." if ochirildi else "Saqlangan uslub kartasi topilmadi."),
+    )
+
+
+@bot.message_handler(commands=["post"])
+def bayzak0f_post_qoralamasini_yaratish(message):
+    if not kontent_egasiga_ruxsat_bormi(message):
+        return
+    qism = re.sub(
+        r"^/post(?:@\w+)?(?:\s+|$)", "", message.text or "",
+        count=1, flags=re.IGNORECASE,
+    ).strip()
+    brend_va_goya = qism.split(maxsplit=1)
+    if len(brend_va_goya) != 2 or brend_va_goya[0].casefold() != "bayzak0f":
+        bot.reply_to(
+            message,
+            "Kiritish tartibi: /post bayzak0f Bugun birinchi botimni sinadim",
+        )
+        return
+    try:
+        yozuv = database.get_voice_style_profile(message.from_user.id, db_path=database.DB_PATH)
+    except database.DatabaseError as xato:
+        baza_xatosini_qayd_et(xato, "bayzak0f_uslub_kartasini_olish")
+        bot.reply_to(message, "Uslub kartasini hozir olib bo'lmadi. Keyinroq qayta urinib ko'ring.")
+        return
+    if yozuv is None:
+        bot.reply_to(message, "Avval uchta postingizni /uslub_namuna bilan yuboring.")
+        return
+
+    ruxsat, kutish_soni = ai_sorovga_ruxsat_olish(message.from_user.id)
+    if not ruxsat:
+        bot.reply_to(message, ai_kutish_matni(kutish_soni))
+        return
+    try:
+        matn = brend_va_goya[1]
+        qoralama = voice_card.post_qoralamasini_tuzish(matn, yozuv["profile"])
+        reja_vaqti = datetime.now(ZoneInfo("Asia/Tashkent")).replace(microsecond=0).isoformat()
+        item = content_queue.qoralamani_yaratish(
+            egasi_id=message.from_user.id,
+            brend="Bayzak0f",
+            platforma="internal",
+            manzil="Bayzak0f ichki arxivi",
+            reja_vaqti=reja_vaqti,
+            ommaviy_maydonlar={"body": qoralama},
+            db_path=database.DB_PATH,
+        )
+    except (voice_card.VoiceCardError, ValueError) as xato:
+        bot.reply_to(message, f"Bayzak0f qoralamasi tayyorlanmadi: {xato}")
+        return
+    except database.DatabaseError as xato:
+        baza_xatosini_qayd_et(xato, "bayzak0f_post_qoralamasini_saqlash")
+        bot.reply_to(message, "Bayzak0f qoralamasi hozir saqlanmadi. Keyinroq qayta urinib ko'ring.")
+        return
+    finally:
+        ai_sorov_yakunlandi(message.from_user.id)
+
+    holat = (
+        "Bu ichki qoralama ommaga yuborilmaydi. Matnni tahrirlab, tasdiqlash yoki bekor qilish mumkin."
+        if item["status"] == "pending_approval"
+        else f"Qoralamaning joriy holati: {content_queue.HOLAT_NOMLARI.get(item['status'], item['status'])}."
+    )
+    _kontent_qoralamasini_javob_qilish(message, item, holat)
+
+
+@bot.message_handler(commands=["media"])
+def fiscaluxe_media_buyrugini_bajarish(message):
+    if not kontent_egasiga_ruxsat_bormi(message):
+        return
+    qism = re.sub(
+        r"^/media(?:@\w+)?(?:\s+|$)", "", message.text or "",
+        count=1, flags=re.IGNORECASE,
+    ).strip()
+    if not qism:
+        try:
+            sources = fiscaluxe_media.media_uchun_manbalar(database.DB_PATH)
+        except fiscaluxe_media.FiscaluxeMediaError as xato:
+            bot.reply_to(message, f"Media manbalarini hozir olib bo'lmadi: {xato}")
+            return
+        if not sources:
+            bot.reply_to(
+                message,
+                "Hozircha Fiscaluxe uchun mos ruxsatli yangilik yo'q. /digest_import orqali "
+                "ruxsati tasdiqlangan W07-L03 JSON qaydini kiriting. Unda nashr sanasi va "
+                "'Tekshirilgan raqamlar: ...' qatori bo'lishi shart.",
+            )
+            return
+        lines = [
+            "Fiscaluxe uchun ruxsatli va tayyor manbalar:",
+            "Raqamlar W07-L03 xulosasidagi 'Tekshirilgan raqamlar' qatoridan olinadi.",
+        ]
+        for source in sources[:6]:
+            lines.extend(
+                [
+                    f"\nID {source['id']} | {source['published_date']} | {source['publisher']}",
+                    source["title"],
+                    f"Raqamlar: {', '.join(source['verified_figures'])}",
+                    f"Asl manba: {source['source_url']}",
+                    f"Ruxsat qaydi: {source['content_permission_source'][:180]}",
+                ]
+            )
+        lines.extend(
+            [
+                "\nKampaniya: /media ID | karusel yoki reels | shorts yoki video5 | "
+                "Telegram ISO vaqt | Instagram ISO vaqt | YouTube ISO vaqt",
+                "Misol vaqti: 2026-12-20T19:00:00+05:00. Har uch post alohida tasdiqlanadi.",
+            ]
+        )
+        bot.reply_to(message, "\n".join(lines))
+        return
+
+    bolaklar = [qiymat.strip() for qiymat in qism.split("|", 5)]
+    if len(bolaklar) != 6 or not bolaklar[0].isdigit() or int(bolaklar[0]) < 1:
+        bot.reply_to(
+            message,
+            "Kiritish tartibi: /media ID | karusel yoki reels | shorts yoki video5 | "
+            "Telegram ISO vaqt | Instagram ISO vaqt | YouTube ISO vaqt",
+        )
+        return
+    source_id = int(bolaklar[0])
+    instagram_format = bolaklar[1].casefold()
+    youtube_format = bolaklar[2].casefold()
+    if instagram_format not in {"karusel", "reels"} or youtube_format not in {"shorts", "video5"}:
+        bot.reply_to(message, "Instagram uchun karusel yoki reels, YouTube uchun shorts yoki video5 tanlang.")
+        return
+    vaqtlar = {
+        "telegram": bolaklar[3],
+        "instagram": bolaklar[4],
+        "youtube": bolaklar[5],
+    }
+    ruxsat, kutish_soni = ai_sorovga_ruxsat_olish(message.from_user.id)
+    if not ruxsat:
+        bot.reply_to(message, ai_kutish_matni(kutish_soni))
+        return
+    try:
+        campaign = fiscaluxe_media.kampaniya_qoralamasini_yaratish(
+            message.from_user.id,
+            source_id,
+            instagram_format,
+            youtube_format,
+            vaqtlar,
+            db_path=database.DB_PATH,
+        )
+    except fiscaluxe_media.FiscaluxeMediaError as xato:
+        bot.reply_to(message, f"Fiscaluxe qoralamalari tayyorlanmadi: {xato}")
+        return
+    except database.DatabaseError as xato:
+        baza_xatosini_qayd_et(xato, "fiscaluxe_media_kampaniyasini_saqlash")
+        bot.reply_to(message, "Uch platforma qoralamasi atomar saqlanmadi. Keyinroq qayta urinib ko'ring.")
+        return
+    finally:
+        ai_sorov_yakunlandi(message.from_user.id)
+
+    bot.reply_to(
+        message,
+        fiscaluxe_media.qoralamalarni_korsatish(campaign)
+        + "\n"
+        + fiscaluxe_media.format_korsatish(campaign),
+    )
+    for platform in ("telegram", "instagram", "youtube"):
+        queue_id = campaign["posts"][platform]["id"]
+        try:
+            item = database.get_content_queue_item(
+                queue_id, message.from_user.id, db_path=database.DB_PATH
+            )
+        except database.DatabaseError as xato:
+            baza_xatosini_qayd_et(xato, "fiscaluxe_platforma_qoralamasini_olish")
+            bot.send_message(message.chat.id, f"#{queue_id} qoralamasini hozir ko'rsatib bo'lmadi.")
+            continue
+        izoh = (
+            "Bu faqat shu platformaning qoralamasi. Tasdiq boshqa platformalarga ta'sir qilmaydi "
+            "va hozircha hech qayerga post yubormaydi."
+        )
+        if not campaign.get("source_valid"):
+            izoh = "Manba o'zgargan yoki ruxsati amaldagi emas; tasdiq ishlamaydi. /media_holat bilan tekshiring."
+        bot.send_message(
+            message.chat.id,
+            content_queue.tasdiq_matnini_korsatish(item) + "\n\n" + izoh,
+            reply_markup=(
+                _kontent_tasdiq_klaviaturasi(item) if campaign.get("source_valid") else None
+            ),
+        )
+
+
+@bot.message_handler(commands=["media_holat"])
+def fiscaluxe_media_holatini_korsatish(message):
+    if not kontent_egasiga_ruxsat_bormi(message):
+        return
+    qism = re.sub(
+        r"^/media_holat(?:@\w+)?(?:\s+|$)", "", message.text or "",
+        count=1, flags=re.IGNORECASE,
+    ).strip()
+    if not qism.isdigit() or int(qism) < 1:
+        bot.reply_to(message, "Kiritish tartibi: /media_holat kampaniya_ID")
+        return
+    try:
+        campaign = database.get_fiscaluxe_media_campaign(
+            int(qism), message.from_user.id, db_path=database.DB_PATH
+        )
+    except database.DatabaseError as xato:
+        baza_xatosini_qayd_et(xato, "fiscaluxe_media_holatini_olish")
+        bot.reply_to(message, "Media holatini hozir olib bo'lmadi. Keyinroq qayta urinib ko'ring.")
+        return
+    if campaign is None:
+        bot.reply_to(message, "Bu ID bilan egaga tegishli media kampaniya topilmadi.")
+        return
+    bot.reply_to(
+        message,
+        fiscaluxe_media.qoralamalarni_korsatish(campaign)
+        + "\n"
+        + fiscaluxe_media.format_korsatish(campaign),
+    )
+
+
+@bot.message_handler(commands=["content_calendar"])
+def kontent_kalendarini_korsatish(message):
+    if not kontent_egasiga_ruxsat_bormi(message):
+        return
+    sana = re.sub(
+        r"^/content_calendar(?:@\w+)?(?:\s+|$)", "", message.text or "",
+        count=1, flags=re.IGNORECASE,
+    ).strip()
+    if sana and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", sana):
+        bot.reply_to(message, "Kiritish tartibi: /content_calendar yoki /content_calendar YYYY-MM-DD")
+        return
+    try:
+        kalendar = media_calendar.kontent_kalendarini_olish(
+            message.from_user.id, sana or None, db_path=database.DB_PATH
+        )
+        bolaklar = telegram_matnni_bolaklash(media_calendar.kalendar_matnini_tuzish(kalendar))
+        bot.reply_to(message, bolaklar[0])
+        for bolak in bolaklar[1:]:
+            bot.send_message(message.chat.id, bolak)
+    except (media_calendar.MediaCalendarError, ValueError, database.DatabaseError) as xato:
+        if isinstance(xato, database.DatabaseError):
+            baza_xatosini_qayd_et(xato, "kontent_kalendarini_olish")
+            bot.reply_to(message, "Kontent kalendari hozir olinmadi. Keyinroq qayta urinib ko'ring.")
+        else:
+            bot.reply_to(message, str(xato))
+
+
+@bot.message_handler(commands=["media_budget"])
+def media_haftalik_byudjetini_belgilash(message):
+    if not kontent_egasiga_ruxsat_bormi(message):
+        return
+    qism = re.sub(
+        r"^/media_budget(?:@\w+)?(?:\s+|$)", "", message.text or "",
+        count=1, flags=re.IGNORECASE,
+    ).strip()
+    fields = [field.strip() for field in qism.split("|", 1)]
+    if len(fields) != 2 or not re.fullmatch(r"\d+", fields[1]):
+        bot.reply_to(
+            message,
+            "Kiritish tartibi: /media_budget hafta_dushanbasi | daqiqa. "
+            "Misol: /media_budget 2026-12-14 | 180",
+        )
+        return
+    try:
+        budget = media_calendar.haftalik_byudjetni_belgilash(
+            message.from_user.id, fields[0], int(fields[1]), db_path=database.DB_PATH
+        )
+    except media_calendar.MediaCalendarError as xato:
+        bot.reply_to(message, str(xato))
+        return
+    except database.DatabaseError as xato:
+        baza_xatosini_qayd_et(xato, "media_haftalik_byudjetini_saqlash")
+        bot.reply_to(message, "Haftalik media byudjeti hozir saqlanmadi. Keyinroq urinib ko'ring.")
+        return
+    ortiqcha = (
+        f" Byudjet {budget['over_budget_minutes']} daqiqaga oshgan."
+        if budget["over_budget_minutes"] else ""
+    )
+    bot.reply_to(
+        message,
+        f"{budget['week_start']} haftasi uchun media tayyorlov byudjeti "
+        f"{budget['budget_minutes']} daqiqa qilib saqlandi. Rejalashtirilgan: "
+        f"{budget['planned_minutes']} daqiqa.{ortiqcha}",
+    )
+
+
+@bot.message_handler(commands=["media_prepare"])
+def media_tayyorlovini_rejalashtirish(message):
+    if not kontent_egasiga_ruxsat_bormi(message):
+        return
+    qism = re.sub(
+        r"^/media_prepare(?:@\w+)?(?:\s+|$)", "", message.text or "",
+        count=1, flags=re.IGNORECASE,
+    ).strip()
+    fields = [field.strip() for field in qism.split("|")]
+    if (
+        len(fields) not in {2, 3, 4}
+        or not re.fullmatch(r"\d+", fields[0])
+        or not re.fullmatch(r"\d+", fields[1])
+    ):
+        bot.reply_to(
+            message,
+            "Kiritish tartibi: /media_prepare post_ID | daqiqa | boshlang'ich_sana | "
+            "HH:MM-HH:MM. Sana va vaqt oralig'i ixtiyoriy; odatiy vaqt 08:00-22:00.",
+        )
+        return
+    start_date = fields[2] if len(fields) >= 3 and fields[2] else None
+    available_from, available_until = "08:00", "22:00"
+    if len(fields) == 4:
+        if fields[3].count("-") != 1:
+            bot.reply_to(message, "Vaqt oralig'i HH:MM-HH:MM shaklida bo'lishi kerak.")
+            return
+        available_from, available_until = (value.strip() for value in fields[3].split("-", 1))
+    try:
+        block = media_calendar.tayyorlovni_rejalashtirish(
+            message.from_user.id,
+            int(fields[0]),
+            int(fields[1]),
+            start_date=start_date,
+            available_from=available_from,
+            available_until=available_until,
+            db_path=database.DB_PATH,
+        )
+    except media_calendar.MediaCalendarError as xato:
+        bot.reply_to(message, str(xato))
+        return
+    except database.DatabaseError as xato:
+        baza_xatosini_qayd_et(xato, "media_tayyorlovini_rejalashtirish")
+        bot.reply_to(message, "Tayyorlov vaqti hozir saqlanmadi. Jadvalni tekshirib, qayta urinib ko'ring.")
+        return
+    bot.reply_to(
+        message,
+        f"#{block['content_queue_id']} postiga {block['duration_minutes']} daqiqalik tayyorlov "
+        f"bo'sh vaqtga joylandi: {block['preparation_date']} {block['start_time']}-"
+        f"{block['end_time']} (Asia/Tashkent). Haftalik media byudjeti: "
+        f"{block['planned_minutes']}/{block['budget_minutes']} daqiqa.",
+    )
+
+
+@bot.message_handler(commands=["content_move"])
+def kontent_nashr_vaqtini_kochirish(message):
+    if not kontent_egasiga_ruxsat_bormi(message):
+        return
+    qism = re.sub(
+        r"^/content_move(?:@\w+)?(?:\s+|$)", "", message.text or "",
+        count=1, flags=re.IGNORECASE,
+    ).strip()
+    fields = [field.strip() for field in qism.split("|", 1)]
+    if len(fields) != 2 or not re.fullmatch(r"\d+", fields[0]):
+        bot.reply_to(
+            message,
+            "Kiritish tartibi: /content_move post_ID | YYYY-MM-DDTHH:MM:SS+05:00",
+        )
+        return
+    try:
+        item = media_calendar.nashr_vaqtini_kochirish(
+            message.from_user.id, int(fields[0]), fields[1], db_path=database.DB_PATH
+        )
+    except media_calendar.MediaCalendarError as xato:
+        bot.reply_to(message, str(xato))
+        return
+    except database.DatabaseError as xato:
+        baza_xatosini_qayd_et(xato, "kontent_nashr_vaqtini_kochirish")
+        bot.reply_to(message, "Nashr vaqti hozir o'zgartirilmadi. Qoralama holatini tekshiring.")
+        return
+    _kontent_qoralamasini_javob_qilish(
+        message,
+        item,
+        "Nashr vaqti yangilandi. Oldingi tasdiq bekor qilindi; yangi ko'rinishni qayta tasdiqlang.",
+    )
+
+
+@bot.message_handler(commands=["post_draft"])
+def kontent_qoralamasini_yaratish(message):
+    if not kontent_egasiga_ruxsat_bormi(message):
+        return
+    qism = re.sub(
+        r"^/post_draft(?:@\w+)?(?:\s+|$)", "", message.text or "", count=1, flags=re.IGNORECASE
+    ).strip()
+    bolaklar = [qiymat.strip() for qiymat in qism.split("|", 5)]
+    if len(bolaklar) != 6:
+        bot.reply_to(
+            message,
+            "Kiritish tartibi:\n"
+            "/post_draft Brend | platforma | kanal yoki manzil | "
+            "YYYY-MM-DDTHH:MM:SS+05:00 | sarlavha | ommaviy matn\n"
+            "Brend: Hisobot, Dominant FX, Bayzak0f yoki Fiscaluxe.",
+        )
+        return
+    brend, platforma, manzil, reja_vaqti, sarlavha, matn = bolaklar
+    try:
+        item = content_queue.qoralamani_yaratish(
+            egasi_id=message.from_user.id,
+            brend=brend,
+            platforma=platforma,
+            manzil=manzil,
+            reja_vaqti=reja_vaqti,
+            ommaviy_maydonlar={"title": sarlavha or None, "body": matn},
+            db_path=database.DB_PATH,
+        )
+    except (ValueError, database.DatabaseError) as xato:
+        if isinstance(xato, database.DatabaseError):
+            baza_xatosini_qayd_et(xato, "kontent_qoralamasini_yaratish")
+            bot.reply_to(message, "Qoralama hozir saqlanmadi. Maydonlarni tekshirib, qayta urinib ko'ring.")
+        else:
+            bot.reply_to(message, f"Qoralama saqlanmadi: {xato}")
+        return
+    izoh = None
+    if item["status"] == "pending_approval":
+        izoh = "Matn, manzil va reja vaqtini tekshirib, keyin tasdiqlang yoki rad eting."
+    elif item["status"] == "approved":
+        izoh = "Bu ayni matn, manzil va vaqt oldin tasdiqlangan. Yangi yozuv qo'shilmadi."
+    elif item["status"] == "published":
+        izoh = "Bu ayni matn, manzil va vaqt allaqachon e'lon qilingan. Takror qoralama qo'shilmadi."
+    else:
+        izoh = f"Navbatdagi holat: {content_queue.HOLAT_NOMLARI.get(item['status'], item['status'])}."
+    _kontent_qoralamasini_javob_qilish(message, item, izoh)
+
+
+@bot.message_handler(commands=["post_edit"])
+def kontent_qoralamasini_tahrirlash(message):
+    if not kontent_egasiga_ruxsat_bormi(message):
+        return
+    qism = re.sub(
+        r"^/post_edit(?:@\w+)?(?:\s+|$)", "", message.text or "", count=1, flags=re.IGNORECASE
+    ).strip()
+    qisqa_maydonlar = qism.split("|", 1)
+    if qism.count("|") == 1 and len(qisqa_maydonlar) == 2 and qisqa_maydonlar[0].strip().isdigit():
+        item_id = int(qisqa_maydonlar[0].strip())
+        yangi_matn = qisqa_maydonlar[1].strip()
+        try:
+            oldingi = database.get_content_queue_item(
+                item_id, message.from_user.id, db_path=database.DB_PATH
+            )
+            if oldingi is None:
+                bot.reply_to(message, "Bu egaga tegishli qoralama topilmadi.")
+                return
+            bayzak0f_ichki = (
+                oldingi.get("brand") == "Bayzak0f" and oldingi.get("platform") == "internal"
+            )
+            fiscaluxe_posti = (
+                oldingi.get("brand") == "Fiscaluxe"
+                and oldingi.get("platform") in {"telegram", "instagram", "youtube"}
+            )
+            if not bayzak0f_ichki and not fiscaluxe_posti:
+                bot.reply_to(
+                    message,
+                    "Qisqa tahrir Bayzak0f yoki Fiscaluxe qoralamasiga ishlaydi. "
+                    "Boshqa qoralama uchun /post_edit ning to'liq tartibini ishlating.",
+                )
+                return
+            if not yangi_matn:
+                bot.reply_to(message, "Yangi matn bo'sh bo'lmasligi kerak.")
+                return
+            if fiscaluxe_posti:
+                kampaniya = database.get_fiscaluxe_media_campaign_for_queue(
+                    item_id, message.from_user.id, db_path=database.DB_PATH
+                )
+                if kampaniya is None or not kampaniya.get("source_valid"):
+                    bot.reply_to(message, "Fiscaluxe manbasi o'zgargan yoki ruxsati tasdiqlanmagan; tahrir bekor qilindi.")
+                    return
+                yangi_matn = fiscaluxe_media.tahrirlangan_matnni_tekshirish(yangi_matn, kampaniya)
+            public_fields = dict(oldingi["public_fields"])
+            public_fields["body"] = yangi_matn
+            if bayzak0f_ichki:
+                public_fields.pop("title", None)
+            item = content_queue.qoralamani_tahrirlash(
+                item_id,
+                egasi_id=message.from_user.id,
+                expected_version=oldingi["version"],
+                brend=oldingi["brand"],
+                platforma="internal",
+                manzil=oldingi["destination"],
+                reja_vaqti=oldingi["scheduled_at"],
+                ommaviy_maydonlar=public_fields,
+                kanal_turi=None,
+                db_path=database.DB_PATH,
+            )
+        except (ValueError, database.DatabaseError, fiscaluxe_media.FiscaluxeMediaError) as xato:
+            if isinstance(xato, database.DatabaseError):
+                baza_xatosini_qayd_et(xato, "shaxsiy_media_qoralamasini_tahrirlash")
+                bot.reply_to(message, "Qoralama hozir tahrirlanmadi. Keyinroq qayta urinib ko'ring.")
+            else:
+                bot.reply_to(message, f"Qoralama tahrirlanmadi: {xato}")
+            return
+        _kontent_qoralamasini_javob_qilish(
+            message,
+            item,
+            "Siz kiritgan matn aynan saqlandi. Yangi versiyani tasdiqlang; oldingi tasdiq yaroqsiz.",
+        )
+        return
+
+    bolaklar = [qiymat.strip() for qiymat in qism.split("|", 4)]
+    if (
+        len(bolaklar) != 5
+        or not bolaklar[0].isdigit()
+        or int(bolaklar[0]) < 1
+    ):
+        bot.reply_to(
+            message,
+            "Kiritish tartibi: /post_edit ID | yangi kanal yoki manzil | "
+            "YYYY-MM-DDTHH:MM:SS+05:00 | yangi sarlavha | yangi matn",
+        )
+        return
+    item_id = int(bolaklar[0])
+    manzil, reja_vaqti, sarlavha, matn = bolaklar[1:]
+    try:
+        oldingi = database.get_content_queue_item(
+            item_id, message.from_user.id, db_path=database.DB_PATH
+        )
+        if oldingi is None:
+            bot.reply_to(message, "Bu egaga tegishli qoralama topilmadi.")
+            return
+        public_fields = oldingi["public_fields"]
+        public_fields["title"] = sarlavha or None
+        public_fields["body"] = matn
+        kanal_turi = oldingi.get("channel_type")
+        if oldingi.get("brand") == "Dominant FX":
+            if kanal_turi not in {"open", "vip"}:
+                bot.reply_to(message, "Dominant FX qoralamasida kanal turi topilmadi.")
+                return
+            kutilgan_manzil = publisher.dominant_fx_sinov_kanali_olish(kanal_turi)
+            if manzil.casefold() != kutilgan_manzil.casefold():
+                bot.reply_to(message, "Dominant FX qoralamasi tasdiqlangan turiga tegishli test kanalida qolishi kerak.")
+                return
+            dominant_fx.tahrirni_tekshirish(oldingi, sarlavha, matn)
+        item = content_queue.qoralamani_tahrirlash(
+            item_id,
+            egasi_id=message.from_user.id,
+            expected_version=oldingi["version"],
+            brend=oldingi["brand"],
+            platforma=oldingi["platform"],
+            manzil=manzil,
+            reja_vaqti=reja_vaqti,
+            ommaviy_maydonlar=public_fields,
+            kanal_turi=kanal_turi,
+            db_path=database.DB_PATH,
+        )
+    except (ValueError, database.DatabaseError, publisher.PublisherError) as xato:
+        if isinstance(xato, database.DatabaseError):
+            baza_xatosini_qayd_et(xato, "kontent_qoralamasini_tahrirlash")
+            bot.reply_to(message, "Qoralama hozir tahrirlanmadi. Joriy holatni tekshirib qayta urinib ko'ring.")
+        else:
+            bot.reply_to(message, f"Qoralama tahrirlanmadi: {xato}")
+        return
+    _kontent_qoralamasini_javob_qilish(
+        message,
+        item,
+        "Yangi versiya tayyor. Oldingi tasdiq tugmasi endi yaroqsiz.",
+    )
+
+
+@bot.message_handler(commands=["post_queue"])
+def kontent_navbatini_korsatish(message):
+    if not kontent_egasiga_ruxsat_bormi(message):
+        return
+    try:
+        items = database.list_content_queue(message.from_user.id, db_path=database.DB_PATH)
+    except database.DatabaseError as xato:
+        baza_xatosini_qayd_et(xato, "kontent_navbatini_olish")
+        bot.reply_to(message, "Kontent navbatini hozir olib bo'lmadi. Keyinroq urinib ko'ring.")
+        return
+    bot.reply_to(message, content_queue.navbat_matnini_tuzish(items))
+
+
+@bot.message_handler(commands=["post_check"])
+def kontent_nashr_natijasini_tekshirish(message):
+    if not kontent_egasiga_ruxsat_bormi(message):
+        return
+    qism = re.sub(
+        r"^/post_check(?:@\w+)?(?:\s+|$)", "", message.text or "",
+        count=1, flags=re.IGNORECASE,
+    ).strip()
+    fields = [field.strip() for field in qism.split("|")]
+    if not fields or not fields[0].isdigit() or int(fields[0]) < 1:
+        bot.reply_to(
+            message,
+            "Kiritish tartibi: /post_check ID, yoki /post_check ID | urinish | "
+            "yuborildi | Telegram_xabar_ID, yoki /post_check ID | urinish | yuborilmadi",
+        )
+        return
+    item_id = int(fields[0])
+    try:
+        item = database.get_content_queue_item(
+            item_id, message.from_user.id, db_path=database.DB_PATH
+        )
+        if item is None:
+            bot.reply_to(message, "Bu egaga tegishli qoralama topilmadi.")
+            return
+        if len(fields) == 1:
+            if item["status"] == "published":
+                bot.reply_to(
+                    message,
+                    f"#{item_id} e'lon qilingan. Telegram xabar ID si: {item['external_message_id']}.",
+                )
+            elif item.get("publication_attempt_status") in {"sending", "failed"}:
+                urinish = item.get("publication_attempt_no") or 1
+                kutish = (
+                    " Yuborish jarayoni hali ketayotgan bo'lishi mumkin; kamida ikki daqiqa kuting."
+                    if item["publication_attempt_status"] == "sending"
+                    else ""
+                )
+                bot.reply_to(
+                    message,
+                    f"#{item_id} uchun {item['destination']} manzilidagi nashr natijasi noma'lum. "
+                    f"Urinish {urinish}.{kutish} Kanalni tekshiring. Post topilsa: "
+                    f"/post_check {item_id} | {urinish} | yuborildi | xabar_ID. "
+                    f"Topilmasa: /post_check {item_id} | {urinish} | yuborilmadi.",
+                )
+            elif item.get("last_publication_resolution") == "owner_confirmed_not_sent":
+                bot.reply_to(
+                    message,
+                    f"#{item_id} yuborilmadi deb egasi tekshirgan. Qayta yuborish faqat "
+                    f"/post_retry {item_id} buyrug'i bilan boshlanadi.",
+                )
+            else:
+                holat = content_queue.HOLAT_NOMLARI.get(item["status"], item["status"])
+                bot.reply_to(message, f"#{item_id} nashrni tekshirish talab qilinmaydi. Holat: {holat}.")
+            return
+
+        if len(fields) == 4 and fields[2].casefold() == "yuborildi":
+            if not fields[1].isdigit() or not fields[3].isdigit():
+                bot.reply_to(message, "Urinish va Telegram xabar ID si musbat raqam bo'lishi kerak.")
+                return
+            outcome = "sent"
+            attempt_no = int(fields[1])
+            message_id = fields[3]
+        elif len(fields) == 3 and fields[2].casefold() == "yuborilmadi":
+            if not fields[1].isdigit():
+                bot.reply_to(message, "Urinish raqami musbat butun son bo'lishi kerak.")
+                return
+            outcome = "not_sent"
+            attempt_no = int(fields[1])
+            message_id = None
+        else:
+            bot.reply_to(
+                message,
+                "Kiritish tartibi: /post_check ID | urinish | yuborildi | Telegram_xabar_ID, "
+                "yoki /post_check ID | urinish | yuborilmadi",
+            )
+            return
+        resolved = database.resolve_content_publication_attempt(
+            item_id,
+            message.from_user.id,
+            attempt_no,
+            outcome,
+            message_id,
+            db_path=database.DB_PATH,
+        )
+    except database.ContentQueueConflictError as xato:
+        bot.reply_to(message, str(xato))
+        return
+    except ValueError as xato:
+        bot.reply_to(message, str(xato))
+        return
+    except database.DatabaseError as xato:
+        baza_xatosini_qayd_et(xato, "nashr_natijasini_egasi_tekshirishi")
+        bot.reply_to(message, "Nashr natijasi hozir qayd etilmadi. /post_queue holatini tekshiring.")
+        return
+    if outcome == "sent":
+        bot.reply_to(
+            message,
+            f"#{item_id} e'lon qilingan deb tasdiqlandi. Telegram xabar ID si "
+            f"{resolved['external_message_id']} qoralamaga biriktirildi.",
+        )
+    else:
+        bot.reply_to(
+            message,
+            f"#{item_id} ning {attempt_no}-urinishida xabar topilmadi deb qayd etildi. "
+            f"Post qayta yuborilmadi. Qayta yuborish uchun /post_retry {item_id} buyrug'ini "
+            "alohida yuboring.",
+        )
+
+
+@bot.message_handler(commands=["post_retry"])
+def kontent_nashrini_qayta_urinish(message):
+    if not kontent_egasiga_ruxsat_bormi(message):
+        return
+    qism = re.sub(
+        r"^/post_retry(?:@\w+)?(?:\s+|$)", "", message.text or "",
+        count=1, flags=re.IGNORECASE,
+    ).strip()
+    if not qism.isdigit() or int(qism) < 1:
+        bot.reply_to(message, "Kiritish tartibi: /post_retry ID")
+        return
+    item_id = int(qism)
+    try:
+        item = database.get_content_queue_item(
+            item_id, message.from_user.id, db_path=database.DB_PATH
+        )
+        if item is None:
+            bot.reply_to(message, "Bu egaga tegishli qoralama topilmadi.")
+            return
+        if (
+            item["status"] != "approved"
+            or item.get("publication_attempt_status") is not None
+            or item.get("last_publication_resolution") != "owner_confirmed_not_sent"
+        ):
+            bot.reply_to(
+                message,
+                "Qayta yuborishdan oldin /post_check orqali kanalni tekshirib, "
+                "xabar topilmaganini tasdiqlash kerak.",
+            )
+            return
+        published = publisher.tasdiqlangan_postni_yuborish(
+            bot, item_id, message.from_user.id, item["version"], db_path=database.DB_PATH
+        )
+    except publisher.PublisherError as xato:
+        bot.reply_to(message, str(xato))
+        return
+    except database.ContentQueueConflictError as xato:
+        bot.reply_to(message, str(xato))
+        return
+    except database.DatabaseError as xato:
+        baza_xatosini_qayd_et(xato, "kontent_nashrini_qayta_urinish")
+        bot.reply_to(message, "Qayta yuborish holati hozir olinmadi. /post_queue orqali tekshiring.")
+        return
+    bot.reply_to(
+        message,
+        f"#{item_id} sinov manziliga yuborildi. Telegram xabar ID si: "
+        f"{published['external_message_id']}.",
+    )
+
+
+@bot.message_handler(commands=["hisobot_kunlik"])
+def hisobot_kunlik_qoralamasini_yaratish(message):
+    if not kontent_egasiga_ruxsat_bormi(message):
+        return
+    qism = re.sub(
+        r"^/hisobot_kunlik(?:@\w+)?(?:\s+|$)", "", message.text or "",
+        count=1, flags=re.IGNORECASE,
+    ).strip()
+    yutuqlar = [qator.strip() for qator in qism.split("|") if qator.strip()]
+    try:
+        item = publisher.kunlik_qoralama_yaratish(
+            message.from_user.id, yutuqlar, db_path=database.DB_PATH
+        )
+    except (ValueError, publisher.PublisherError, database.DatabaseError) as xato:
+        if isinstance(xato, database.DatabaseError):
+            baza_xatosini_qayd_et(xato, "kunlik_hisobot_qoralamasini_yaratish")
+            bot.reply_to(message, "Kunlik hisobot qoralamasi hozir tayyorlanmadi. Keyinroq urinib ko'ring.")
+        else:
+            bot.reply_to(message, str(xato))
+        return
+    izoh = "Tahrirlang yoki yakuniy matnni ko'rib, tasdiqlang. Tasdiqdan keyin sinov kanaliga yuboriladi."
+    if item["status"] == "published":
+        izoh = f"Bugungi hisobot oldin e'lon qilingan. Xabar ID si: {item['external_message_id']}."
+    _kontent_qoralamasini_javob_qilish(message, item, izoh)
+
+
+@bot.message_handler(commands=["hisobot_haftalik"])
+def hisobot_haftalik_qoralamasini_yaratish(message):
+    if not kontent_egasiga_ruxsat_bormi(message):
+        return
+    try:
+        item = publisher.haftalik_qoralama_yaratish(
+            message.from_user.id, db_path=database.DB_PATH
+        )
+    except (ValueError, publisher.PublisherError, database.DatabaseError) as xato:
+        if isinstance(xato, database.DatabaseError):
+            baza_xatosini_qayd_et(xato, "haftalik_hisobot_qoralamasini_yaratish")
+            bot.reply_to(message, "Haftalik hisobot qoralamasi hozir tayyorlanmadi. Keyinroq urinib ko'ring.")
+        else:
+            bot.reply_to(message, str(xato))
+        return
+    izoh = "Faqat tasdiqlangan /review xulosasi ishlatildi. Matnni tekshirib, keyin tasdiqlang."
+    if item["status"] == "published":
+        izoh = f"Bu haftalik hisobot oldin e'lon qilingan. Xabar ID si: {item['external_message_id']}."
+    _kontent_qoralamasini_javob_qilish(message, item, izoh)
+
+
+@bot.message_handler(commands=["hisobot_nashr"])
+def hisobot_tasdiqlangan_qoralamani_yuborish(message):
+    if not kontent_egasiga_ruxsat_bormi(message):
+        return
+    qism = re.sub(
+        r"^/hisobot_nashr(?:@\w+)?(?:\s+|$)", "", message.text or "",
+        count=1, flags=re.IGNORECASE,
+    ).strip()
+    if not qism.isdigit() or int(qism) < 1:
+        bot.reply_to(message, "Kiritish tartibi: /hisobot_nashr ID")
+        return
+    item_id = int(qism)
+    try:
+        item = database.get_content_queue_item(item_id, message.from_user.id, db_path=database.DB_PATH)
+        if item is None:
+            bot.reply_to(message, "Bu egaga tegishli qoralama topilmadi.")
+            return
+        if item["brand"] != "Hisobot" or item.get("source_type") not in {"daily_report", "weekly_review"}:
+            bot.reply_to(message, "/hisobot_nashr faqat tasdiqlangan Hisobot qoralamasi uchun ishlaydi.")
+            return
+        if item["status"] != "approved":
+            bot.reply_to(message, "Faqat tasdiqlangan va hali yuborilmagan qoralamani yuborish mumkin.")
+            return
+        publisher.tasdiqlashdan_oldin_tekshirish(item)
+        published = publisher.tasdiqlangan_postni_yuborish(
+            bot, item_id, message.from_user.id, item["version"], db_path=database.DB_PATH
+        )
+    except publisher.PublisherError as xato:
+        bot.reply_to(message, str(xato))
+        return
+    except database.ContentQueueConflictError as xato:
+        bot.reply_to(message, str(xato))
+        return
+    except database.DatabaseError as xato:
+        baza_xatosini_qayd_et(xato, "tasdiqlangan_hisobotni_yuborish")
+        bot.reply_to(message, "Hisobot holati hozir saqlanmadi. /post_queue orqali tekshiring.")
+        return
+    bot.reply_to(
+        message,
+        f"#{item_id} hisobot sinov kanaliga yuborildi. Telegram xabar ID si: {published['external_message_id']}.",
+    )
+
+
+def kontent_tasdiq_tugmasini_bosish(call):
+    if (
+        call.message is None
+        or getattr(call.message.chat, "type", None) != "private"
+        or not eslatma_egasimi(call.from_user.id)
+        or call.message.chat.id != call.from_user.id
+    ):
+        bot.answer_callback_query(call.id, "Bu tugma faqat egasining shaxsiy chatida ishlaydi.", show_alert=True)
+        return
+    match = re.fullmatch(r"cq:([arce]):(\d+):(\d+):([A-Za-z0-9_-]{8,24})", call.data or "")
+    if match is None:
+        bot.answer_callback_query(call.id, "Tasdiq tugmasi noto'g'ri yoki eskirgan.", show_alert=True)
+        return
+    action, item_id_text, version_text, token = match.groups()
+    item_id = int(item_id_text)
+    version = int(version_text)
+    try:
+        if action == "a":
+            item = database.get_content_queue_item(
+                item_id, call.from_user.id, db_path=database.DB_PATH
+            )
+            if item is None:
+                raise database.ContentQueueConflictError("Bu kontent qoralamasi topilmadi.")
+            nashr_mumkin = item.get("source_type") in {"daily_report", "weekly_review"} or (
+                item.get("brand") == "Dominant FX"
+                and item.get("source_type") == "manual"
+                and item.get("channel_type") in {"open", "vip"}
+            )
+            if item.get("brand") == "Fiscaluxe":
+                kampaniya = database.get_fiscaluxe_media_campaign_for_queue(
+                    item_id, call.from_user.id, db_path=database.DB_PATH
+                )
+                if kampaniya is None or not kampaniya.get("source_valid"):
+                    raise database.ContentQueueConflictError(
+                        "Fiscaluxe manbasi o'zgargan yoki ruxsati amaldagi emas; qoralama tasdiqlanmadi."
+                    )
+            if nashr_mumkin:
+                publisher.tasdiqlashdan_oldin_tekshirish(item)
+            database.approve_content_queue_item(
+                item_id, call.from_user.id, version, token, db_path=database.DB_PATH
+            )
+            bot.answer_callback_query(call.id, "Tasdiq qayd etildi.")
+            if nashr_mumkin:
+                try:
+                    published = publisher.tasdiqlangan_postni_yuborish(
+                        bot, item_id, call.from_user.id, version, db_path=database.DB_PATH
+                    )
+                    if item.get("brand") == "Dominant FX":
+                        tur = "VIP" if item["channel_type"] == "vip" else "Ochiq"
+                        xabar = (
+                            f"#{item_id} Dominant FX {tur} test kanaliga bitta demo post bo'lib yuborildi. "
+                            f"Telegram xabar ID si: {published['external_message_id']}."
+                        )
+                    else:
+                        xabar = (
+                            f"#{item_id} Hisobot sinov kanaliga bitta post bo'lib yuborildi. "
+                            f"Telegram xabar ID si: {published['external_message_id']}."
+                        )
+                except publisher.PublisherError as xato:
+                    xabar = f"#{item_id} tasdiqlandi, lekin nashr natijasi tekshiruv talab qiladi. {xato}"
+            else:
+                if item.get("brand") == "Bayzak0f" and item.get("platform") == "internal":
+                    xabar = (
+                        f"#{item_id} Bayzak0f matnining {version}-versiyasi ichki arxivga saqlandi. "
+                        "Ommaga yuborilmadi."
+                    )
+                elif item.get("brand") == "Fiscaluxe":
+                    xabar = (
+                        f"Fiscaluxe {item['platform']} qoralamasi #{item_id} tasdiqlandi. "
+                        "Faqat shu platformaning holati o'zgardi; hech qayerga post yuborilmadi."
+                    )
+                else:
+                    xabar = f"#{item_id} qoralamaning {version}-versiyasi tasdiqlandi."
+        elif action == "e":
+            item = database.begin_content_queue_edit(
+                item_id, call.from_user.id, version, token, db_path=database.DB_PATH
+            )
+            bot.answer_callback_query(call.id, "Eski tasdiq bekor qilindi; tahrirlash buyrug'ini yuboring.")
+            if item.get("brand") == "Bayzak0f" and item.get("platform") == "internal":
+                xabar = (
+                    f"#{item_id} uchun avvalgi tasdiq bekor qilindi. "
+                    "Yangi matnni yuborish uchun:\n"
+                    f"/post_edit {item_id} | yangi matn"
+                )
+            elif item.get("brand") == "Fiscaluxe":
+                xabar = (
+                    f"#{item_id} uchun avvalgi tasdiq bekor qilindi. Faqat shu platformaning matni tahrirlanadi:\n"
+                    f"/post_edit {item_id} | yangi matn"
+                )
+            else:
+                xabar = (
+                    f"#{item_id} uchun avvalgi tasdiq bekor qilindi. Yangi matnni yuborish uchun:\n"
+                    f"/post_edit {item_id} | {item['destination']} | {item['scheduled_at']} | "
+                    "Yangi sarlavha | Yangi matn"
+                )
+        elif action == "c":
+            database.cancel_content_queue_item(
+                item_id, call.from_user.id, version, token, db_path=database.DB_PATH
+            )
+            bot.answer_callback_query(call.id, "Qoralama bekor qilindi.")
+            xabar = f"#{item_id} qoralama bekor qilindi; u sinov kanaliga yuborilmaydi."
+        else:
+            database.reject_content_queue_item(
+                item_id, call.from_user.id, version, token, db_path=database.DB_PATH
+            )
+            bot.answer_callback_query(call.id, "Qoralama rad etildi.")
+            xabar = f"#{item_id} qoralama rad etildi va e'lon qilishga tayyor emas."
+    except database.ContentQueueConflictError as xato:
+        bot.answer_callback_query(call.id, str(xato), show_alert=True)
+        return
+    except publisher.PublisherError as xato:
+        bot.answer_callback_query(call.id, str(xato), show_alert=True)
+        return
+    except database.DatabaseError as xato:
+        baza_xatosini_qayd_et(xato, "kontent_tasdigini_qayd_etish")
+        bot.answer_callback_query(
+            call.id,
+            "Qoralama amali bazada yakunlanmadi. /post_queue orqali holatini tekshiring.",
+            show_alert=True,
+        )
+        return
+    try:
+        bot.edit_message_reply_markup(
+            chat_id=call.message.chat.id,
+            message_id=call.message.message_id,
+            reply_markup=None,
+        )
+    except Exception as xato:
+        logger.info("Kontent tasdiq tugmasi olib tashlanmadi: xato_turi=%s", type(xato).__name__)
+    bot.send_message(call.message.chat.id, xabar)
+
+
 @bot.message_handler(commands=["start", "help"])
 def boshlash(message):
     if not shaxsiy_chat_ruxsati_bormi(message):
@@ -1711,10 +3004,35 @@ def boshlash(message):
             "/logistics_done ID — modulni tugallash\n"
             "/logistics_terms ID | en/de | karta_ID,karta_ID — termin kartalarini bog'lash\n"
             "/yhq_quiz [1-10] — tekshirilgan manbadan YHQ sinovi\n"
+            "/post_queue — nashr qoralamalari navbati\n"
+            "/post_check ID — noaniq nashr natijasini egasi tekshiradi\n"
+            "/post_retry ID — yuborilmagani tekshirilgan postni qayta yuborish\n"
+            "/media — ruxsati tasdiqlangan yangiliklardan Fiscaluxe postlari qoralamasi\n"
+            "/media ID | karusel/reels | shorts/video5 | uchta ISO vaqt — uch platforma uchun alohida tasdiq\n"
+            "/media_holat ID — Telegram, Instagram va YouTube holatlarini alohida ko'rish\n"
+            "/uslub_namuna post matni — Bayzak0f ovoz kartasi uchun uchta namunani bittadan kiritish\n"
+            "/uslub — umumiy ovoz kartasini ko'rish; /uslub_tozalash — o'chirish\n"
+            "/post bayzak0f G'oya — AI qoralamasi; /post_edit ID | matn — aynan tahrirlangan matn\n"
+            "/post_draft Brend | platforma | manzil | ISO vaqt | sarlavha | matn\n"
+            "/post_edit ID | manzil | ISO vaqt | sarlavha | matn — yangi versiya va yangi tasdiq\n"
+            "5. Kontent kalendari va tayyorlov\n"
+            "/content_calendar [YYYY-MM-DD] — hafta, kanal, nashr va tayyorlov vaqtlarini ko'rish\n"
+            "/media_budget hafta_dushanbasi | daqiqa — haftalik media vaqt chegarasi\n"
+            "/media_prepare ID | daqiqa | sana | HH:MM-HH:MM — bo'sh joyga tayyorlov ajratish\n"
+            "/content_move ID | ISO vaqt — nashr vaqtini o'zgartirib qayta tasdiqlash\n"
+            "/hisobot_kunlik yutuq 1 | yutuq 2 — bajarilganlar sonidan kunlik post qoralamasi\n"
+            "/hisobot_haftalik — faqat tasdiqlangan /review xulosasidan post qoralamasi\n"
+            "/hisobot_nashr ID — tasdiqlangan va hali yuborilmagan postni yuborish\n"
+            "Hisobot nashri faqat ko'rib chiqish va tasdiqdan keyin sozlangan sinov kanaliga boradi.\n"
+            "/dfx_demo ochiq yoki vip | bozor vositasi | tahlil | vaqt | manba | kuzatuv | o'quv izohi | narx yoki - | yo'nalish yoki -\n"
+            "/vip_add belgi | YYYY-MM-DD — VIP obuna muddatini qayd etish\n"
+            "/vip_list — egaga ko'rinadigan obunalar va yaqin muddatlar\n"
+            "/vip_update ID | YYYY-MM-DD | faol/to'xtat/bekor — obunani yangilash\n"
+            "Dominant FX tasdig'i faqat alohida ochiq yoki VIP test kanaliga yuboradi; real savdo qarori berilmaydi.\n"
         )
 
     matn = (
-        f"Salom, {message.from_user.first_name}! LifeOS v1.5 {yordamchi_turi} tayyor.\n"
+        f"Salom, {message.from_user.first_name}! LifeOS v1.6 {yordamchi_turi} tayyor.\n"
         f"{progress_matni}\n\n"
         f"{umumiy_royxat_eslatmasi}"
         "Mavjud buyruqlar: \n\n"
@@ -3167,6 +4485,10 @@ def tugma_bosilganda(call):
         return
     if not ruxsat_bormi(call.from_user.id):
         bot.answer_callback_query(call.id, "Ruxsat yo'q", show_alert=True)
+        return
+
+    if isinstance(call.data, str) and call.data.startswith("cq:"):
+        kontent_tasdiq_tugmasini_bosish(call)
         return
 
     if not isinstance(call.data, str) or "_" not in call.data:
@@ -5602,6 +6924,28 @@ def _buyruqlar_menyusini_yangilash():
         BotCommand("logistics_done", "Logistika modulini tugallash"),
         BotCommand("logistics_terms", "En yoki de lug'at kartalarini modulga bog'lash"),
         BotCommand("yhq_quiz", "Manbali YHQ savollar sinovi"),
+        BotCommand("post_queue", "Kontent nashr navbati"),
+        BotCommand("post_check", "Noaniq post natijasini egasi tekshiradi"),
+        BotCommand("post_retry", "Tekshirilgan postni qayta yuborish"),
+        BotCommand("media", "Ruxsatli manbadan Fiscaluxe qoralamalari"),
+        BotCommand("media_holat", "Uch platforma qoralama holatini ko'rish"),
+        BotCommand("uslub_namuna", "Bayzak0f ovoz kartasi uchun namuna yuborish"),
+        BotCommand("uslub", "Bayzak0f umumiy ovoz kartasini ko'rish"),
+        BotCommand("uslub_tozalash", "Bayzak0f ovoz kartasi va namunalarni o'chirish"),
+        BotCommand("post", "Bayzak0f g'oyasidan shaxsiy qoralama"),
+        BotCommand("post_draft", "Tasdiq uchun nashr qoralamasi"),
+        BotCommand("post_edit", "Qoralama matni, manzili yoki vaqtini yangilash"),
+        BotCommand("content_calendar", "Haftalik nashr va tayyorlov kalendari"),
+        BotCommand("media_budget", "Haftalik media tayyorlov daqiqasini belgilash"),
+        BotCommand("media_prepare", "Tayyorlovni darsdan bo'sh vaqtga qo'yish"),
+        BotCommand("content_move", "Nashr vaqtini ko'chirish va qayta tasdiqlash"),
+        BotCommand("hisobot_kunlik", "Manbali kunlik hisobot qoralamasi"),
+        BotCommand("hisobot_haftalik", "Tasdiqlangan tahlildan haftalik qoralama"),
+        BotCommand("hisobot_nashr", "Tasdiqlangan postni sinov kanaliga yuborish"),
+        BotCommand("dfx_demo", "Dominant FX demo qoralamasini tayyorlash"),
+        BotCommand("vip_add", "VIP obuna muddatini qayd etish"),
+        BotCommand("vip_list", "VIP obunalar va yaqin muddatlarni ko'rish"),
+        BotCommand("vip_update", "VIP obuna holati yoki muddatini yangilash"),
         BotCommand("trade_log", "Demo yoki backtest mashqini qayd etish"),
         BotCommand("trade_stats", "Savdo o'quv jurnali statistikasi"),
         BotCommand("live_check", "Demo va backtest o'quv baholashi"),

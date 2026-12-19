@@ -1,9 +1,11 @@
 """LifeOS SQLite ulanishlari va barcha vazifa ma'lumotlari amallari."""
 
 import json
+import hashlib
 import math
 import os
 import re
+import secrets
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -46,6 +48,10 @@ class DatabaseOperationError(DatabaseError):
 
 class MigrationConflictError(DatabaseError):
     """Migratsiya manbasi yoki avvalgi natijasi mos kelmaganda qaytariladi."""
+
+
+class ContentQueueConflictError(DatabaseError):
+    """Kontent qoralamasi eskirgan yoki kutilmagan holatda bo'lganda qaytariladi."""
 
 
 class ScheduleConflictError(DatabaseError):
@@ -1243,6 +1249,286 @@ AKADEMIK_MIGRATSIYALAR = (
             )
             """,
             "CREATE INDEX IF NOT EXISTS idx_wellness_log_date ON wellness_log(log_date, fatigue_rating)",
+        ),
+    ),
+    (
+        22,
+        "kontent_navbati_va_tasdiq_nusxasi",
+        (
+            """
+            CREATE TABLE IF NOT EXISTS content_queue (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_by INTEGER NOT NULL CHECK (created_by > 0),
+                brand TEXT NOT NULL CHECK (
+                    brand IN ('Hisobot', 'Dominant FX', 'Bayzak0f', 'Fiscaluxe')
+                ),
+                platform TEXT NOT NULL CHECK (length(trim(platform)) BETWEEN 1 AND 40),
+                destination TEXT NOT NULL CHECK (length(trim(destination)) BETWEEN 1 AND 255),
+                destination_key TEXT NOT NULL CHECK (
+                    length(trim(destination_key)) BETWEEN 1 AND 255
+                ),
+                public_fields_json TEXT NOT NULL CHECK (
+                    json_valid(public_fields_json) AND json_type(public_fields_json) = 'object'
+                ),
+                content TEXT NOT NULL CHECK (length(trim(content)) BETWEEN 1 AND 3000),
+                content_sha256 TEXT NOT NULL CHECK (
+                    length(content_sha256) = 64 AND
+                    content_sha256 NOT GLOB '*[^0-9a-f]*'
+                ),
+                version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
+                scheduled_at TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'draft' CHECK (
+                    status IN ('draft', 'pending_approval', 'approved', 'rejected', 'published', 'cancelled')
+                ),
+                confirmation_token TEXT,
+                approval_fingerprint TEXT,
+                approved_version INTEGER,
+                approved_content_sha256 TEXT,
+                approved_destination TEXT,
+                approved_scheduled_at TEXT,
+                external_message_id TEXT,
+                created_at TEXT NOT NULL DEFAULT
+                    (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+                updated_at TEXT NOT NULL DEFAULT
+                    (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+                CHECK (
+                    (status = 'pending_approval' AND confirmation_token IS NOT NULL
+                        AND approval_fingerprint IS NOT NULL)
+                    OR
+                    (status <> 'pending_approval' AND confirmation_token IS NULL
+                        AND approval_fingerprint IS NULL)
+                ),
+                CHECK (
+                    (status IN ('approved', 'published') AND approved_version IS NOT NULL
+                        AND approved_content_sha256 IS NOT NULL AND approved_destination IS NOT NULL
+                        AND approved_scheduled_at IS NOT NULL)
+                    OR
+                    (status NOT IN ('approved', 'published') AND approved_version IS NULL
+                        AND approved_content_sha256 IS NULL AND approved_destination IS NULL
+                        AND approved_scheduled_at IS NULL)
+                ),
+                CHECK (status <> 'published' OR external_message_id IS NOT NULL)
+            )
+            """,
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_content_queue_no_duplicates
+            ON content_queue (
+                created_by, brand, platform, destination_key, content_sha256, scheduled_at
+            ) WHERE status NOT IN ('rejected', 'cancelled')
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_content_queue_owner_status ON content_queue(created_by, status, id DESC)",
+        ),
+    ),
+    (
+        23,
+        "hisobot_nashr_konveyeri",
+        (
+            "ALTER TABLE content_queue ADD COLUMN source_type TEXT NOT NULL DEFAULT 'manual' CHECK (source_type IN ('manual', 'daily_report', 'weekly_review'))",
+            "ALTER TABLE content_queue ADD COLUMN source_reference TEXT",
+            "ALTER TABLE content_queue ADD COLUMN source_key TEXT",
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_content_queue_owner_source ON content_queue(created_by, source_key) WHERE source_key IS NOT NULL AND status NOT IN ('rejected', 'cancelled')",
+            """
+            CREATE TABLE IF NOT EXISTS content_publication_attempts (
+                content_queue_id INTEGER PRIMARY KEY
+                    REFERENCES content_queue(id) ON DELETE RESTRICT,
+                status TEXT NOT NULL CHECK (status IN ('sending', 'sent', 'failed')),
+                destination TEXT NOT NULL CHECK (length(trim(destination)) BETWEEN 1 AND 255),
+                telegram_message_id TEXT,
+                error_type TEXT,
+                started_at TEXT NOT NULL DEFAULT
+                    (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+                completed_at TEXT,
+                CHECK (
+                    (status = 'sent' AND telegram_message_id IS NOT NULL AND completed_at IS NOT NULL)
+                    OR
+                    (status <> 'sent' AND telegram_message_id IS NULL)
+                )
+            )
+            """,
+        ),
+    ),
+    (
+        24,
+        "dominant_fx_va_vip_obunalar",
+        (
+            "ALTER TABLE content_queue ADD COLUMN channel_type TEXT CHECK (channel_type IS NULL OR channel_type IN ('open', 'vip'))",
+            "CREATE INDEX IF NOT EXISTS idx_content_queue_channel_type ON content_queue(brand, channel_type, status, id DESC)",
+            """
+            CREATE TABLE IF NOT EXISTS vip_subscribers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner_id INTEGER NOT NULL CHECK (owner_id > 0),
+                subscriber_label TEXT NOT NULL
+                    CHECK (length(trim(subscriber_label)) BETWEEN 1 AND 120),
+                subscriber_key TEXT NOT NULL
+                    CHECK (length(trim(subscriber_key)) BETWEEN 1 AND 120),
+                expires_on TEXT NOT NULL
+                    CHECK (expires_on GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+                status TEXT NOT NULL DEFAULT 'active'
+                    CHECK (status IN ('active', 'paused', 'cancelled', 'expired')),
+                created_at TEXT NOT NULL DEFAULT
+                    (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+                updated_at TEXT NOT NULL DEFAULT
+                    (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+                UNIQUE (owner_id, subscriber_key, expires_on)
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_vip_subscribers_owner_status_expiry ON vip_subscribers(owner_id, status, expires_on, id)",
+        ),
+    ),
+    (
+        25,
+        "bayzak0f_uslub_kartasi",
+        (
+            """
+            CREATE TABLE IF NOT EXISTS voice_style_profiles (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner_id INTEGER NOT NULL CHECK (owner_id > 0),
+                brand TEXT NOT NULL CHECK (brand = 'Bayzak0f'),
+                profile_json TEXT NOT NULL CHECK (
+                    json_valid(profile_json) AND json_type(profile_json) = 'object'
+                ),
+                sample_count INTEGER NOT NULL CHECK (sample_count = 3),
+                created_at TEXT NOT NULL DEFAULT
+                    (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+                updated_at TEXT NOT NULL DEFAULT
+                    (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+                UNIQUE (owner_id, brand)
+            )
+            """,
+        ),
+    ),
+    (
+        26,
+        "fiscaluxe_media_kampaniyalari",
+        (
+            """
+            CREATE TABLE IF NOT EXISTS fiscaluxe_media_campaigns (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner_id INTEGER NOT NULL CHECK (owner_id > 0),
+                source_digest_item_id INTEGER NOT NULL REFERENCES digest_items(id) ON DELETE RESTRICT,
+                source_key TEXT NOT NULL,
+                external_id TEXT NOT NULL,
+                source_kind TEXT NOT NULL CHECK (source_kind IN ('official_page', 'official_feed', 'owner_file')),
+                source_title TEXT NOT NULL CHECK (length(trim(source_title)) BETWEEN 1 AND 300),
+                source_publisher TEXT NOT NULL CHECK (length(trim(source_publisher)) BETWEEN 1 AND 200),
+                source_url TEXT NOT NULL CHECK (length(trim(source_url)) BETWEEN 1 AND 2000),
+                content_permission_source TEXT NOT NULL CHECK (length(trim(content_permission_source)) BETWEEN 1 AND 1000),
+                platform_permission_status TEXT NOT NULL CHECK (
+                    platform_permission_status IN ('reviewed_and_allowed', 'not_applicable')
+                ),
+                platform_permission_source TEXT NOT NULL CHECK (length(trim(platform_permission_source)) BETWEEN 1 AND 1000),
+                acquisition_method TEXT NOT NULL CHECK (
+                    acquisition_method IN ('official_feed_export', 'manual_metadata', 'owner_provided_file')
+                ),
+                permission_confirmed_at TEXT NOT NULL,
+                published_date TEXT NOT NULL CHECK (
+                    published_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'
+                ),
+                source_summary TEXT NOT NULL CHECK (length(trim(source_summary)) BETWEEN 1 AND 4000),
+                checked_facts_line TEXT NOT NULL CHECK (length(trim(checked_facts_line)) BETWEEN 1 AND 1000),
+                verified_figures_json TEXT NOT NULL CHECK (
+                    json_valid(verified_figures_json) AND json_type(verified_figures_json) = 'array'
+                ),
+                source_fingerprint TEXT NOT NULL CHECK (length(source_fingerprint) = 64),
+                instagram_format TEXT NOT NULL CHECK (instagram_format IN ('karusel', 'reels')),
+                youtube_format TEXT NOT NULL CHECK (youtube_format IN ('shorts', 'video5')),
+                campaign_key TEXT NOT NULL CHECK (length(campaign_key) = 64),
+                telegram_queue_id INTEGER NOT NULL UNIQUE REFERENCES content_queue(id) ON DELETE RESTRICT,
+                instagram_queue_id INTEGER NOT NULL UNIQUE REFERENCES content_queue(id) ON DELETE RESTRICT,
+                youtube_queue_id INTEGER NOT NULL UNIQUE REFERENCES content_queue(id) ON DELETE RESTRICT,
+                created_at TEXT NOT NULL DEFAULT
+                    (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+                updated_at TEXT NOT NULL DEFAULT
+                    (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+                UNIQUE(owner_id, campaign_key),
+                UNIQUE(owner_id, telegram_queue_id, instagram_queue_id, youtube_queue_id)
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_fiscaluxe_media_owner_date ON fiscaluxe_media_campaigns(owner_id, published_date DESC, id DESC)",
+        ),
+    ),
+    (
+        27,
+        "media_kalendar_va_tayyorlov_byudjeti",
+        (
+            """
+            CREATE TABLE IF NOT EXISTS media_weekly_budgets (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner_id INTEGER NOT NULL CHECK (owner_id > 0),
+                week_start TEXT NOT NULL CHECK (
+                    week_start GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'
+                ),
+                budget_minutes INTEGER NOT NULL CHECK (budget_minutes BETWEEN 0 AND 10080),
+                created_at TEXT NOT NULL DEFAULT
+                    (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+                updated_at TEXT NOT NULL DEFAULT
+                    (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+                UNIQUE (owner_id, week_start)
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS media_preparation_blocks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner_id INTEGER NOT NULL CHECK (owner_id > 0),
+                content_queue_id INTEGER NOT NULL REFERENCES content_queue(id) ON DELETE CASCADE,
+                preparation_date TEXT NOT NULL CHECK (
+                    preparation_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'
+                ),
+                start_time TEXT NOT NULL CHECK (
+                    start_time GLOB '[0-1][0-9]:[0-5][0-9]' OR
+                    start_time GLOB '2[0-3]:[0-5][0-9]'
+                ),
+                end_time TEXT NOT NULL CHECK (
+                    end_time GLOB '[0-1][0-9]:[0-5][0-9]' OR
+                    end_time GLOB '2[0-3]:[0-5][0-9]'
+                ),
+                duration_minutes INTEGER NOT NULL CHECK (duration_minutes BETWEEN 1 AND 1440),
+                timezone_name TEXT NOT NULL DEFAULT 'Asia/Tashkent'
+                    CHECK (timezone_name = 'Asia/Tashkent'),
+                status TEXT NOT NULL DEFAULT 'scheduled'
+                    CHECK (status IN ('scheduled', 'completed', 'cancelled')),
+                created_at TEXT NOT NULL DEFAULT
+                    (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+                updated_at TEXT NOT NULL DEFAULT
+                    (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+                CHECK (start_time < end_time),
+                UNIQUE (owner_id, content_queue_id)
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_media_preparation_date_time ON media_preparation_blocks(preparation_date, start_time, end_time, status)",
+            "CREATE INDEX IF NOT EXISTS idx_media_preparation_owner_date ON media_preparation_blocks(owner_id, preparation_date, status)",
+        ),
+    ),
+    (
+        28,
+        "nashr_natijasini_egasi_tasdig'i_bilan_tiklash",
+        (
+            "ALTER TABLE content_publication_attempts ADD COLUMN attempt_no INTEGER NOT NULL DEFAULT 1 CHECK (attempt_no > 0)",
+            """
+            CREATE TABLE IF NOT EXISTS content_publication_attempt_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                content_queue_id INTEGER NOT NULL
+                    REFERENCES content_queue(id) ON DELETE RESTRICT,
+                attempt_no INTEGER NOT NULL CHECK (attempt_no > 0),
+                version INTEGER NOT NULL CHECK (version > 0),
+                outcome TEXT NOT NULL CHECK (
+                    outcome IN ('owner_confirmed_sent', 'owner_confirmed_not_sent')
+                ),
+                destination TEXT NOT NULL CHECK (length(trim(destination)) BETWEEN 1 AND 255),
+                telegram_message_id TEXT,
+                error_type TEXT,
+                confirmed_by INTEGER NOT NULL CHECK (confirmed_by > 0),
+                confirmed_at TEXT NOT NULL DEFAULT
+                    (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+                UNIQUE (content_queue_id, attempt_no),
+                CHECK (
+                    (outcome = 'owner_confirmed_sent' AND telegram_message_id IS NOT NULL)
+                    OR
+                    (outcome = 'owner_confirmed_not_sent' AND telegram_message_id IS NULL)
+                )
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_content_publication_history_owner ON content_publication_attempt_history(confirmed_by, confirmed_at DESC)",
         ),
     ),
 )
@@ -3635,6 +3921,47 @@ def get_weekly_review(week_start, week_end, db_path=DB_PATH):
         return dict(row) if row is not None else None
 
 
+def get_latest_confirmed_weekly_review(db_path=DB_PATH):
+    """Eng yangi tasdiqlangan haftalik tahlilni oladi; qoralamalarni qaytarmaydi."""
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT * FROM weekly_reviews
+            WHERE status = 'confirmed'
+            ORDER BY week_end DESC, id DESC LIMIT 1
+            """
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+
+def get_daily_completed_task_count(local_date=None, db_path=DB_PATH):
+    """Toshkent sanasi oralig'ida bajarilgan vazifalar sonini qaytaradi."""
+    kun = _hafta_sanasini_tekshirish(
+        local_date or _bugungi_sana_toshkent(), "Hisobot sanasi"
+    )
+    boshlanish = datetime.fromisoformat(f"{kun}T00:00:00").replace(
+        tzinfo=ZoneInfo("Asia/Tashkent")
+    )
+    tugash = boshlanish + timedelta(days=1)
+    boshlanish_utc = boshlanish.astimezone(timezone.utc).isoformat(
+        timespec="milliseconds"
+    ).replace("+00:00", "Z")
+    tugash_utc = tugash.astimezone(timezone.utc).isoformat(
+        timespec="milliseconds"
+    ).replace("+00:00", "Z")
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT COUNT(*) AS total FROM tasks
+            WHERE status = 'done' AND completed_at >= ? AND completed_at < ?
+            """,
+            (boshlanish_utc, tugash_utc),
+        ).fetchone()
+        return int(row["total"])
+
+
 def save_weekly_review_draft(week_start, week_end, answers, ai_summary, db_path=DB_PATH):
     """Haftalik tahlilni tasdiqlanmagan qoralama sifatida saqlaydi yoki yangilaydi."""
     week_start, week_end = _haftalik_oraliqni_tekshirish(week_start, week_end)
@@ -3810,7 +4137,17 @@ def _sanadagi_jadval_va_band_vaqtlar(conn, plan_date):
         """,
         (plan_date,),
     ).fetchall()
-    return [dict(row) for row in (*classes, *manual, *blocks)]
+    media_blocks = conn.execute(
+        """
+        SELECT start_time, end_time,
+               'Media tayyorlovi #' || content_queue_id AS title,
+               id, content_queue_id, 'media_preparation' AS busy_type
+        FROM media_preparation_blocks
+        WHERE preparation_date = ? AND status = 'scheduled'
+        """,
+        (plan_date,),
+    ).fetchall()
+    return [dict(row) for row in (*classes, *manual, *blocks, *media_blocks)]
 
 
 def _kesishuvni_tekshirish(blocks, band_vaqtlar):
@@ -4025,6 +4362,239 @@ def get_daily_reminder_log(user_id, reminder_date, db_path=DB_PATH):
             (user_id, reminder_date),
         ).fetchone()
         return dict(row) if row is not None else None
+
+
+def add_vip_subscriber(owner_id, subscriber_label, expires_on, db_path=DB_PATH):
+    """Egaga tegishli yopiq obunani maxfiy jadvalda dublikatlarsiz qayd etadi."""
+    owner_id = _telegram_user_idni_tekshirish(owner_id)
+    subscriber_label = _matnni_tekshirish(subscriber_label, "Obunachi belgisi")
+    if len(subscriber_label) > 120 or "\n" in subscriber_label or "\r" in subscriber_label:
+        raise ValueError("Obunachi belgisi bir qatorda va 120 belgigacha bo'lishi kerak.")
+    subscriber_key = " ".join(subscriber_label.casefold().split())
+    expires_on = _sanani_tekshirish(expires_on, "Obuna tugash sanasi")
+    if expires_on is None:
+        raise ValueError("Obuna tugash sanasi bo'sh bo'lmasligi kerak.")
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO vip_subscribers (
+                owner_id, subscriber_label, subscriber_key, expires_on
+            ) VALUES (?, ?, ?, ?)
+            """,
+            (owner_id, subscriber_label, subscriber_key, expires_on),
+        )
+        row = conn.execute(
+            """
+            SELECT * FROM vip_subscribers
+            WHERE owner_id = ? AND subscriber_key = ? AND expires_on = ?
+            """,
+            (owner_id, subscriber_key, expires_on),
+        ).fetchone()
+        return dict(row)
+
+
+def update_vip_subscriber(subscriber_id, owner_id, *, expires_on, status, db_path=DB_PATH):
+    """Obuna muddatini yoki holatini faqat shu egaga tegishli qatorda yangilaydi."""
+    subscriber_id = _musbat_butun_sonni_tekshirish(subscriber_id, "VIP obuna ID raqami")
+    owner_id = _telegram_user_idni_tekshirish(owner_id)
+    expires_on = _sanani_tekshirish(expires_on, "Obuna tugash sanasi")
+    if expires_on is None:
+        raise ValueError("Obuna tugash sanasi bo'sh bo'lmasligi kerak.")
+    if status not in {"active", "paused", "cancelled", "expired"}:
+        raise ValueError("Obuna holati active, paused, cancelled yoki expired bo'lishi kerak.")
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            UPDATE vip_subscribers SET expires_on = ?, status = ?,
+                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            WHERE id = ? AND owner_id = ?
+            """,
+            (expires_on, status, subscriber_id, owner_id),
+        )
+        row = conn.execute(
+            "SELECT * FROM vip_subscribers WHERE id = ? AND owner_id = ?",
+            (subscriber_id, owner_id),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+
+def get_vip_subscribers(owner_id, *, status=None, as_of=None, db_path=DB_PATH):
+    """Egasining VIP obunalarini ko'rsatadi va muddati o'tgan faol yozuvlarni yopadi."""
+    owner_id = _telegram_user_idni_tekshirish(owner_id)
+    if status is not None and status not in {"active", "paused", "cancelled", "expired"}:
+        raise ValueError("Obuna holati active, paused, cancelled yoki expired bo'lishi kerak.")
+    today = _sanani_tekshirish(as_of or _bugungi_sana_toshkent(), "Tekshiruv sanasi")
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            UPDATE vip_subscribers SET status = 'expired',
+                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            WHERE owner_id = ? AND status = 'active' AND expires_on < ?
+            """,
+            (owner_id, today),
+        )
+        sql = "SELECT * FROM vip_subscribers WHERE owner_id = ?"
+        params = [owner_id]
+        if status is not None:
+            sql += " AND status = ?"
+            params.append(status)
+        sql += " ORDER BY expires_on, id"
+        return [dict(row) for row in conn.execute(sql, tuple(params)).fetchall()]
+
+
+def get_expiring_vip_subscribers(owner_id, *, as_of=None, days=7, db_path=DB_PATH):
+    """Egasiga eslatish uchun bugundan boshlab belgilangan kun ichidagi obunalarni oladi."""
+    owner_id = _telegram_user_idni_tekshirish(owner_id)
+    if isinstance(days, bool) or not isinstance(days, int) or not 0 <= days <= 90:
+        raise ValueError("VIP eslatma oynasi 0 dan 90 kungacha butun son bo'lishi kerak.")
+    today = _sanani_tekshirish(as_of or _bugungi_sana_toshkent(), "Tekshiruv sanasi")
+    if today is None:
+        raise ValueError("Tekshiruv sanasi bo'sh bo'lmasligi kerak.")
+    until = (date.fromisoformat(today) + timedelta(days=days)).isoformat()
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            UPDATE vip_subscribers SET status = 'expired',
+                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            WHERE owner_id = ? AND status = 'active' AND expires_on < ?
+            """,
+            (owner_id, today),
+        )
+        rows = conn.execute(
+            """
+            SELECT id, subscriber_label, expires_on, status FROM vip_subscribers
+            WHERE owner_id = ? AND status = 'active' AND expires_on BETWEEN ? AND ?
+            ORDER BY expires_on, id
+            """,
+            (owner_id, today, until),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+
+def _uslub_kartasini_tekshirish(profile):
+    if not isinstance(profile, dict) or set(profile) != {
+        "murojaat", "odatiy_sozlar", "jumla_uzunligi", "ohang"
+    }:
+        raise ValueError("Uslub kartasi kutilgan maydonlarga ega bo'lishi kerak.")
+    murojaat_ruxsatlari = {
+        "Siz shakli", "Sen shakli", "Aralash siz va sen shakli",
+        "Bevosita murojaat aniqlanmadi",
+    }
+    if not isinstance(profile["murojaat"], str) or profile["murojaat"] not in murojaat_ruxsatlari:
+        raise ValueError("Uslub kartasidagi murojaat shakli noma'lum.")
+    sozlar_ruxsati = {
+        "aslida", "balki", "chunki", "demak", "juda", "lekin", "menimcha",
+        "qisqasi", "rostini aytsam", "shunchaki", "to'g'risi", "xullas", "yana",
+    }
+    sozlar = profile["odatiy_sozlar"]
+    if (
+        not isinstance(sozlar, list)
+        or len(sozlar) > 8
+        or any(not isinstance(soz, str) or soz not in sozlar_ruxsati for soz in sozlar)
+        or len({soz.casefold() for soz in sozlar}) != len(sozlar)
+    ):
+        raise ValueError("Uslub kartasidagi odatiy so'zlar ruxsat etilgan ro'yxatda bo'lishi kerak.")
+    gap = profile["jumla_uzunligi"]
+    if not isinstance(gap, dict) or set(gap) != {"ortacha_soz", "kamida_soz", "kopida_soz"}:
+        raise ValueError("Uslub kartasidagi jumla uzunligi yaroqsiz.")
+    ortacha = gap["ortacha_soz"]
+    if (
+        isinstance(ortacha, bool)
+        or not isinstance(ortacha, (int, float))
+        or not math.isfinite(ortacha)
+        or not 0 < ortacha <= 200
+    ):
+        raise ValueError("Jumladagi o'rtacha so'z soni 0 dan 200 gacha bo'lishi kerak.")
+    for nom in ("kamida_soz", "kopida_soz"):
+        son = gap[nom]
+        if isinstance(son, bool) or not isinstance(son, int) or not 1 <= son <= 200:
+            raise ValueError("Jumla uzunligi 1 dan 200 gacha butun son bo'lishi kerak.")
+    if gap["kamida_soz"] > gap["kopida_soz"]:
+        raise ValueError("Jumla uzunligining quyi chegarasi yuqori chegaradan oshmasin.")
+    ohang_ruxsatlari = {
+        "Savol gaplar uchraydi", "Undov belgisi uchraydi", "Tinch bayon",
+    }
+    ohang = profile["ohang"]
+    if (
+        not isinstance(ohang, list)
+        or not ohang
+        or any(not isinstance(item, str) or item not in ohang_ruxsatlari for item in ohang)
+    ):
+        raise ValueError("Uslub kartasidagi ohang belgilari yaroqsiz.")
+    if len(set(ohang)) != len(ohang):
+        raise ValueError("Uslub kartasidagi ohang belgisi takrorlanmasin.")
+    return {
+        "murojaat": profile["murojaat"],
+        "odatiy_sozlar": list(sozlar),
+        "jumla_uzunligi": {
+            "ortacha_soz": round(float(ortacha), 1),
+            "kamida_soz": gap["kamida_soz"],
+            "kopida_soz": gap["kopida_soz"],
+        },
+        "ohang": list(ohang),
+    }
+
+
+def save_voice_style_profile(owner_id, profile, *, sample_count=3, db_path=DB_PATH):
+    """Uch namunadan chiqarilgan, xom matnsiz Bayzak0f uslub kartasini saqlaydi."""
+    owner_id = _telegram_user_idni_tekshirish(owner_id)
+    if sample_count != 3:
+        raise ValueError("Bayzak0f uslub kartasi aynan uchta namunaga tayanishi kerak.")
+    safe_profile = _uslub_kartasini_tekshirish(profile)
+    encoded = json.dumps(safe_profile, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO voice_style_profiles (owner_id, brand, profile_json, sample_count)
+            VALUES (?, 'Bayzak0f', ?, 3)
+            ON CONFLICT(owner_id, brand) DO UPDATE SET
+                profile_json = excluded.profile_json,
+                sample_count = excluded.sample_count,
+                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            """,
+            (owner_id, encoded),
+        )
+        row = conn.execute(
+            "SELECT * FROM voice_style_profiles WHERE owner_id = ? AND brand = 'Bayzak0f'",
+            (owner_id,),
+        ).fetchone()
+        result = dict(row)
+        result["profile"] = json.loads(result.pop("profile_json"))
+        return result
+
+
+def get_voice_style_profile(owner_id, db_path=DB_PATH):
+    owner_id = _telegram_user_idni_tekshirish(owner_id)
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM voice_style_profiles WHERE owner_id = ? AND brand = 'Bayzak0f'",
+            (owner_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        result = dict(row)
+        result["profile"] = json.loads(result.pop("profile_json"))
+        return result
+
+
+def delete_voice_style_profile(owner_id, db_path=DB_PATH):
+    owner_id = _telegram_user_idni_tekshirish(owner_id)
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        cursor = conn.execute(
+            "DELETE FROM voice_style_profiles WHERE owner_id = ? AND brand = 'Bayzak0f'",
+            (owner_id,),
+        )
+        return cursor.rowcount == 1
 
 
 def _forum_chat_idni_tekshirish(chat_id):
@@ -4714,7 +5284,9 @@ def get_digest_items(item_type=None, limit=50, db_path=DB_PATH):
     with connection_manager(db_path) as conn:
         sql = """
             SELECT i.*, s.publisher, s.source_kind, s.original_url AS source_url,
-                   s.last_success_at
+                   s.content_permission_status, s.content_permission_source,
+                   s.platform_permission_status, s.platform_permission_source,
+                   s.acquisition_method, s.permission_confirmed_at, s.last_success_at
             FROM digest_items AS i
             JOIN digest_sources AS s ON s.source_key = i.source_key
             WHERE s.content_permission_status = 'approved'
@@ -4728,6 +5300,294 @@ def get_digest_items(item_type=None, limit=50, db_path=DB_PATH):
         params.append(limit)
         rows = conn.execute(sql, params).fetchall()
         return [dict(row) for row in rows]
+
+
+_MEDIA_NUMBER_PATTERN = re.compile(r"(?<![\w])\d+(?:[.,]\d+)*(?:%|(?=\b))", re.UNICODE)
+_MEDIA_VERIFIED_LINE_PATTERN = re.compile(
+    r"^\s*Tekshirilgan raqamlar\s*:\s*(.+?)\s*$", re.IGNORECASE
+)
+_MEDIA_DESTINATIONS = {
+    "telegram": "Fiscaluxe Telegram manzili sozlanmagan",
+    "instagram": "Fiscaluxe Instagram manzili sozlanmagan",
+    "youtube": "Fiscaluxe YouTube manzili sozlanmagan",
+}
+
+
+def _fiscaluxe_media_source_row(conn, source_item_id):
+    row = conn.execute(
+        """
+        SELECT i.*, s.publisher, s.source_kind, s.original_url AS source_registry_url,
+               s.content_permission_status, s.content_permission_source,
+               s.platform_permission_status, s.platform_permission_source,
+               s.acquisition_method, s.permission_confirmed_by, s.permission_confirmed_at
+        FROM digest_items AS i
+        JOIN digest_sources AS s ON s.source_key = i.source_key
+        WHERE i.id = ?
+          AND i.item_type = 'news'
+          AND s.content_permission_status = 'approved'
+          AND s.platform_permission_status IN ('reviewed_and_allowed', 'not_applicable')
+        """,
+        (source_item_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    item = dict(row)
+    if not item.get("published_date"):
+        raise ValueError("Media manbasi uchun nashr sanasi ko'rsatilmagan.")
+    try:
+        date.fromisoformat(item["published_date"])
+    except (TypeError, ValueError):
+        raise ValueError("Media manbasining nashr sanasi yaroqsiz.") from None
+    if not item.get("summary", "").strip():
+        raise ValueError("Media manbasida egasi tasdiqlagan mazmunli xulosa yo'q.")
+    _dayjest_web_havolasini_tekshirish(item["original_url"], "Asl manba havolasi")
+    tekshiruv_qatorlari = [
+        match.group(1).strip()
+        for qator in item["summary"].splitlines()
+        if (match := _MEDIA_VERIFIED_LINE_PATTERN.fullmatch(qator))
+    ]
+    if len(tekshiruv_qatorlari) != 1:
+        raise ValueError(
+            "Xulosada alohida 'Tekshirilgan raqamlar: ...' qatori bo'lishi kerak."
+        )
+    raqamlar = list(dict.fromkeys(_MEDIA_NUMBER_PATTERN.findall(tekshiruv_qatorlari[0])))
+    if not raqamlar:
+        raise ValueError("Tekshirilgan raqamlar qatorida kamida bitta raqam bo'lishi kerak.")
+    item["source_url"] = item["original_url"]
+    item["checked_facts_line"] = "Tekshirilgan raqamlar: " + tekshiruv_qatorlari[0]
+    item["verified_figures"] = raqamlar
+    fingerprint_fields = (
+        "source_key", "external_id", "title", "source_url", "published_date",
+        "importance_reason", "summary", "publisher", "content_permission_source",
+        "platform_permission_source", "content_permission_status",
+        "platform_permission_status", "acquisition_method",
+    )
+    fingerprint_payload = json.dumps(
+        {key: item.get(key) for key in fingerprint_fields},
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    item["source_fingerprint"] = hashlib.sha256(fingerprint_payload.encode("utf-8")).hexdigest()
+    return item
+
+
+def get_fiscaluxe_media_source(source_item_id, db_path=DB_PATH):
+    source_item_id = _musbat_butun_sonni_tekshirish(source_item_id, "Dayjest manbasi ID si")
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        return _fiscaluxe_media_source_row(conn, source_item_id)
+
+
+def _fiscaluxe_media_campaign_state(conn, row):
+    result = dict(row)
+    result["verified_figures"] = json.loads(result.pop("verified_figures_json"))
+    try:
+        current_source = _fiscaluxe_media_source_row(conn, result["source_digest_item_id"])
+    except ValueError:
+        current_source = None
+    result["source_valid"] = bool(
+        current_source
+        and current_source["source_fingerprint"] == result["source_fingerprint"]
+    )
+    result["posts"] = {}
+    for platform in ("telegram", "instagram", "youtube"):
+        item_id = result[f"{platform}_queue_id"]
+        item = conn.execute(
+            "SELECT id, brand, platform, destination, scheduled_at, status, version, content "
+            "FROM content_queue WHERE id = ? AND created_by = ?",
+            (item_id, result["owner_id"]),
+        ).fetchone()
+        if item is not None:
+            result["posts"][platform] = dict(item)
+    return result
+
+
+def create_fiscaluxe_media_campaign(
+    owner_id,
+    source_item_id,
+    source_fingerprint,
+    instagram_format,
+    youtube_format,
+    posts,
+    db_path=DB_PATH,
+):
+    """Uch platforma qoralamasini, manba faktlarini va bog'lanishlarini atomar saqlaydi."""
+    owner_id = _telegram_user_idni_tekshirish(owner_id)
+    source_item_id = _musbat_butun_sonni_tekshirish(source_item_id, "Dayjest manbasi ID si")
+    if not isinstance(source_fingerprint, str) or not re.fullmatch(r"[0-9a-f]{64}", source_fingerprint):
+        raise ValueError("Media manbasi tekshiruv izi yaroqsiz.")
+    if instagram_format not in {"karusel", "reels"}:
+        raise ValueError("Instagram formati karusel yoki reels bo'lishi kerak.")
+    if youtube_format not in {"shorts", "video5"}:
+        raise ValueError("YouTube formati shorts yoki video5 bo'lishi kerak.")
+    if not isinstance(posts, (list, tuple)) or len(posts) != 3:
+        raise ValueError("Media kampaniyasida aynan uchta platforma qoralamasi bo'lishi kerak.")
+
+    checked_posts = {}
+    for post in posts:
+        if not isinstance(post, dict):
+            raise ValueError("Har bir platforma qoralamasi maydonlardan tuzilishi kerak.")
+        platform = post.get("platform")
+        if platform not in _MEDIA_DESTINATIONS or platform in checked_posts:
+            raise ValueError("Telegram, Instagram va YouTube uchun bittadan qoralama kerak.")
+        fields = post.get("public_fields")
+        platform_value, destination, destination_key, scheduled_at, fields_json, content, content_sha256 = (
+            _content_queue_kiritishni_tekshirish(
+                created_by=owner_id,
+                brand="Fiscaluxe",
+                platform=platform,
+                destination=_MEDIA_DESTINATIONS[platform],
+                scheduled_at=post.get("scheduled_at"),
+                public_fields=fields,
+            )
+        )
+        safe_fields = json.loads(fields_json)
+        if safe_fields.get("source_urls") is None or len(safe_fields["source_urls"]) != 1:
+            raise ValueError("Har bir platforma qoralamasida bitta asl manba havolasi bo'lishi kerak.")
+        checked_posts[platform] = {
+            "platform": platform_value,
+            "destination": destination,
+            "destination_key": destination_key,
+            "scheduled_at": scheduled_at,
+            "fields_json": fields_json,
+            "content": content,
+            "content_sha256": content_sha256,
+        }
+    if set(checked_posts) != set(_MEDIA_DESTINATIONS):
+        raise ValueError("Telegram, Instagram va YouTube qoralamalari to'liq bo'lishi kerak.")
+
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        source = _fiscaluxe_media_source_row(conn, source_item_id)
+        if source is None:
+            raise ValueError("Ruxsati tasdiqlangan yangilik manbasi topilmadi.")
+        if source["source_fingerprint"] != source_fingerprint:
+            raise ValueError("Manba o'zgargan; yangi ma'lumotni ko'rib, qoralamani qayta tuzing.")
+
+        campaign_data = {
+            "owner_id": owner_id,
+            "source_item_id": source_item_id,
+            "source_fingerprint": source_fingerprint,
+            "instagram_format": instagram_format,
+            "youtube_format": youtube_format,
+            "times": {key: value["scheduled_at"] for key, value in checked_posts.items()},
+        }
+        campaign_key = hashlib.sha256(
+            json.dumps(campaign_data, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        prior = conn.execute(
+            "SELECT * FROM fiscaluxe_media_campaigns WHERE owner_id = ? AND campaign_key = ?",
+            (owner_id, campaign_key),
+        ).fetchone()
+        if prior is not None:
+            return _fiscaluxe_media_campaign_state(conn, prior)
+
+        queue_ids = {}
+        for platform, post in checked_posts.items():
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO content_queue (
+                    created_by, brand, platform, destination, destination_key,
+                    public_fields_json, content, content_sha256, scheduled_at,
+                    source_type, source_reference, source_key, channel_type
+                ) VALUES (?, 'Fiscaluxe', ?, ?, ?, ?, ?, ?, ?, 'manual', NULL, NULL, NULL)
+                """,
+                (
+                    owner_id, platform, post["destination"], post["destination_key"],
+                    post["fields_json"], post["content"], post["content_sha256"], post["scheduled_at"],
+                ),
+            )
+            queue_row = conn.execute(
+                """
+                SELECT * FROM content_queue
+                WHERE created_by = ? AND brand = 'Fiscaluxe' AND platform = ?
+                  AND destination_key = ? AND content_sha256 = ? AND scheduled_at = ?
+                  AND status NOT IN ('rejected', 'cancelled')
+                ORDER BY id LIMIT 1
+                """,
+                (
+                    owner_id, platform, post["destination_key"],
+                    post["content_sha256"], post["scheduled_at"],
+                ),
+            ).fetchone()
+            if queue_row is None:
+                raise DatabaseOperationError("Fiscaluxe platforma qoralamasi saqlanmadi.")
+            if queue_row["status"] == "draft":
+                token = secrets.token_urlsafe(12)
+                fingerprint = _content_queue_fingerprint(queue_row)
+                conn.execute(
+                    """
+                    UPDATE content_queue SET status = 'pending_approval', confirmation_token = ?,
+                        approval_fingerprint = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                    WHERE id = ? AND created_by = ? AND version = 1 AND status = 'draft'
+                    """,
+                    (token, fingerprint, queue_row["id"], owner_id),
+                )
+                queue_row = conn.execute(
+                    "SELECT * FROM content_queue WHERE id = ?", (queue_row["id"],)
+                ).fetchone()
+            queue_ids[platform] = queue_row["id"]
+
+        cursor = conn.execute(
+            """
+            INSERT INTO fiscaluxe_media_campaigns (
+                owner_id, source_digest_item_id, source_key, external_id, source_kind,
+                source_title, source_publisher, source_url, content_permission_source,
+                platform_permission_status, platform_permission_source, acquisition_method,
+                permission_confirmed_at, published_date,
+                source_summary, checked_facts_line, verified_figures_json,
+                source_fingerprint, instagram_format, youtube_format, campaign_key,
+                telegram_queue_id, instagram_queue_id, youtube_queue_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                owner_id, source_item_id, source["source_key"], source["external_id"],
+                source["source_kind"], source["title"], source["publisher"], source["source_url"],
+                source["content_permission_source"], source["platform_permission_status"],
+                source["platform_permission_source"], source["acquisition_method"],
+                source["permission_confirmed_at"], source["published_date"],
+                source["summary"], source["checked_facts_line"],
+                json.dumps(source["verified_figures"], ensure_ascii=False),
+                source_fingerprint,
+                instagram_format, youtube_format, campaign_key,
+                queue_ids["telegram"], queue_ids["instagram"], queue_ids["youtube"],
+            ),
+        )
+        row = conn.execute(
+            "SELECT * FROM fiscaluxe_media_campaigns WHERE id = ?", (cursor.lastrowid,)
+        ).fetchone()
+        return _fiscaluxe_media_campaign_state(conn, row)
+
+
+def get_fiscaluxe_media_campaign(campaign_id, owner_id, db_path=DB_PATH):
+    campaign_id = _musbat_butun_sonni_tekshirish(campaign_id, "Media kampaniya ID si")
+    owner_id = _telegram_user_idni_tekshirish(owner_id)
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM fiscaluxe_media_campaigns WHERE id = ? AND owner_id = ?",
+            (campaign_id, owner_id),
+        ).fetchone()
+        return _fiscaluxe_media_campaign_state(conn, row) if row is not None else None
+
+
+def get_fiscaluxe_media_campaign_for_queue(queue_id, owner_id, db_path=DB_PATH):
+    queue_id = _musbat_butun_sonni_tekshirish(queue_id, "Kontent ID raqami")
+    owner_id = _telegram_user_idni_tekshirish(owner_id)
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT * FROM fiscaluxe_media_campaigns
+            WHERE owner_id = ? AND (
+                telegram_queue_id = ? OR instagram_queue_id = ? OR youtube_queue_id = ?
+            )
+            """,
+            (owner_id, queue_id, queue_id, queue_id),
+        ).fetchone()
+        return _fiscaluxe_media_campaign_state(conn, row) if row is not None else None
 
 
 def upsert_course_catalog(source_code, materials, imported_by, db_path=DB_PATH):
@@ -6522,6 +7382,1185 @@ def start_yhq_quiz(user_id, question_count=10, db_path=DB_PATH):
             [(attempt_id, index, question["id"]) for index, question in enumerate(questions, 1)],
         )
         return _yhq_attempt_state(conn, attempt_id, user_id)
+
+
+CONTENT_QUEUE_BRANDS = ("Hisobot", "Dominant FX", "Bayzak0f", "Fiscaluxe")
+CONTENT_QUEUE_PLATFORMS = (
+    "telegram", "instagram", "facebook", "youtube", "tiktok", "x", "linkedin", "threads", "internal"
+)
+CONTENT_QUEUE_PUBLIC_FIELDS = frozenset({"title", "body", "hashtags", "source_urls"})
+
+
+def _content_queue_public_maydonlarini_tekshirish(public_fields):
+    if not isinstance(public_fields, dict):
+        raise ValueError("Ommaviy matn maydonlari lug'at bo'lishi kerak.")
+
+    # Noma'lum maydonlar, jumladan maxfiy kontekst, saqlanmaydi va ko'rinishga chiqmaydi.
+    tayyor = {}
+    for key in ("title", "body"):
+        qiymat = public_fields.get(key)
+        if qiymat is not None:
+            tayyor[key] = _matnni_tekshirish(qiymat, "Sarlavha" if key == "title" else "Matn")
+    if not tayyor.get("body"):
+        raise ValueError("Ommaga chiqariladigan matn bo'sh bo'lmasligi kerak.")
+
+    hashtags = public_fields.get("hashtags", [])
+    if isinstance(hashtags, str):
+        hashtags = hashtags.split()
+    if not isinstance(hashtags, list) or len(hashtags) > 20:
+        raise ValueError("Heshteglar 20 tagacha bo'lgan matnlar ro'yxati bo'lishi kerak.")
+    tayyor_hashtags = []
+    for tag in hashtags:
+        qiymat = _matnni_tekshirish(tag, "Heshteg")
+        if len(qiymat) > 80 or any(belgi.isspace() for belgi in qiymat):
+            raise ValueError("Har bir heshteg 80 belgigacha va bo'sh joysiz bo'lishi kerak.")
+        tayyor_hashtags.append(qiymat if qiymat.startswith("#") else f"#{qiymat}")
+    if tayyor_hashtags:
+        tayyor["hashtags"] = tayyor_hashtags
+
+    source_urls = public_fields.get("source_urls", [])
+    if not isinstance(source_urls, list) or len(source_urls) > 10:
+        raise ValueError("Ommaviy manbalar 10 tagacha HTTPS havola bo'lishi kerak.")
+    havolalar = []
+    for havola in source_urls:
+        havola = _matnni_tekshirish(havola, "Manba havolasi")
+        parsed = urlparse(havola)
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError("Ommaviy manba havolasi maxfiy qismsiz HTTPS manzil bo'lishi kerak.")
+        havolalar.append(havola)
+    if havolalar:
+        tayyor["source_urls"] = havolalar
+    return tayyor
+
+
+def _content_queue_matnini_tuzish(public_fields):
+    qatorlar = []
+    if public_fields.get("title"):
+        qatorlar.append(public_fields["title"])
+    qatorlar.append(public_fields["body"])
+    if public_fields.get("hashtags"):
+        qatorlar.append(" ".join(public_fields["hashtags"]))
+    if public_fields.get("source_urls"):
+        qatorlar.append("Manba: " + " | ".join(public_fields["source_urls"]))
+    content = "\n\n".join(qatorlar)
+    if len(content) > 3000:
+        raise ValueError("Yakuniy nashr matni 3000 belgidan oshmasligi kerak.")
+    return content
+
+
+def _content_queue_sanani_tekshirish(scheduled_at):
+    scheduled_at = _matnni_tekshirish(scheduled_at, "Reja vaqti")
+    try:
+        qiymat = datetime.fromisoformat(scheduled_at.replace("Z", "+00:00"))
+    except ValueError as xato:
+        raise ValueError("Reja vaqti vaqt mintaqasi bilan ISO ko'rinishida bo'lishi kerak.") from xato
+    if qiymat.tzinfo is None or qiymat.utcoffset() is None:
+        raise ValueError("Reja vaqtida vaqt mintaqasi bo'lishi kerak, masalan +05:00.")
+    return qiymat.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _content_queue_row(qator):
+    if qator is None:
+        return None
+    natija = dict(qator)
+    natija["public_fields"] = json.loads(natija.pop("public_fields_json"))
+    return natija
+
+
+def _content_queue_fingerprint(qator):
+    maydonlar = {
+        "id": qator["id"],
+        "version": qator["version"],
+        "brand": qator["brand"],
+        "platform": qator["platform"],
+        "channel_type": qator["channel_type"],
+        "destination": qator["destination"],
+        "scheduled_at": qator["scheduled_at"],
+        "content_sha256": qator["content_sha256"],
+    }
+    yuk = json.dumps(maydonlar, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(yuk.encode("utf-8")).hexdigest()
+
+
+def _content_queue_kiritishni_tekshirish(
+    *, created_by, brand, platform, destination, scheduled_at, public_fields
+):
+    _musbat_butun_sonni_tekshirish(created_by, "Ega ID raqami")
+    if brand not in CONTENT_QUEUE_BRANDS:
+        raise ValueError("Brend Hisobot, Dominant FX, Bayzak0f yoki Fiscaluxe bo'lishi kerak.")
+    if not isinstance(platform, str) or platform.strip().casefold() not in CONTENT_QUEUE_PLATFORMS:
+        raise ValueError("Platforma ruxsat etilgan ro'yxatdan tanlanishi kerak.")
+    platform = platform.strip().casefold()
+    destination = _matnni_tekshirish(destination, "Nashr manzili")
+    if len(destination) > 255 or "\n" in destination or "\r" in destination:
+        raise ValueError("Nashr manzili 255 belgigacha bo'lishi kerak.")
+    if "://" in destination:
+        parsed = urlparse(destination)
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError("Nashr manzili maxfiy qismsiz HTTPS havola bo'lishi kerak.")
+        destination_key = parsed._replace(netloc=parsed.netloc.casefold()).geturl()
+    elif destination.startswith("@"):
+        destination_key = destination.casefold()
+    else:
+        destination_key = " ".join(destination.split()).casefold()
+    scheduled_at = _content_queue_sanani_tekshirish(scheduled_at)
+    public_fields = _content_queue_public_maydonlarini_tekshirish(public_fields)
+    content = _content_queue_matnini_tuzish(public_fields)
+    content_sha256 = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    public_fields_json = json.dumps(
+        public_fields, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    )
+    return (
+        platform, destination, destination_key, scheduled_at,
+        public_fields_json, content, content_sha256,
+    )
+
+
+def create_content_queue_draft(
+    *, created_by, brand, platform, destination, scheduled_at, public_fields,
+    source_type="manual", source_reference=None, source_key=None,
+    channel_type=None, db_path=DB_PATH
+):
+    """Faqat ruxsat etilgan ommaviy maydonlardan takrorsiz nashr qoralamasi yaratadi."""
+    if source_type not in {"manual", "daily_report", "weekly_review"}:
+        raise ValueError("Kontent manbasi turi tan olinmadi.")
+    if source_reference is not None:
+        source_reference = _matnni_tekshirish(source_reference, "Kontent manbasi")
+        if len(source_reference) > 255:
+            raise ValueError("Kontent manbasi 255 belgidan oshmasligi kerak.")
+    if source_key is not None:
+        source_key = _matnni_tekshirish(source_key, "Kontent manbasi kaliti")
+        if len(source_key) > 255:
+            raise ValueError("Kontent manbasi kaliti 255 belgidan oshmasligi kerak.")
+    if source_type == "manual" and channel_type is None and (
+        source_reference is not None or source_key is not None
+    ):
+        raise ValueError("Qo'lda yozilgan qoralamada manba kaliti bo'lmaydi.")
+    if source_type != "manual" and (source_reference is None or source_key is None):
+        raise ValueError("Hisobot qoralamasida manba yozuvi va takrorni to'xtatuvchi kalit kerak.")
+    if channel_type is not None and (
+        brand != "Dominant FX"
+        or channel_type not in {"open", "vip"}
+        or source_type != "manual"
+        or source_reference is None
+        or source_key is None
+    ):
+        raise ValueError("Ochiq yoki VIP kanal turi faqat manbali Dominant FX demo postida ishlaydi.")
+    platform, destination, destination_key, scheduled_at, fields_json, content, content_sha256 = (
+        _content_queue_kiritishni_tekshirish(
+            created_by=created_by,
+            brand=brand,
+            platform=platform,
+            destination=destination,
+            scheduled_at=scheduled_at,
+            public_fields=public_fields,
+        )
+    )
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO content_queue (
+                created_by, brand, platform, destination, destination_key,
+                public_fields_json, content, content_sha256, scheduled_at,
+                source_type, source_reference, source_key, channel_type
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                created_by, brand, platform, destination, destination_key,
+                fields_json, content, content_sha256, scheduled_at,
+                source_type, source_reference, source_key, channel_type,
+            ),
+        )
+        if source_key is not None:
+            qator = conn.execute(
+                """
+                SELECT * FROM content_queue
+                WHERE created_by = ? AND source_key = ?
+                    AND status NOT IN ('rejected', 'cancelled')
+                ORDER BY id LIMIT 1
+                """,
+                (created_by, source_key),
+            ).fetchone()
+        else:
+            qator = conn.execute(
+                """
+                SELECT * FROM content_queue
+                WHERE created_by = ? AND brand = ? AND platform = ?
+                    AND destination_key = ? AND content_sha256 = ? AND scheduled_at = ?
+                    AND status NOT IN ('rejected', 'cancelled')
+                ORDER BY id LIMIT 1
+                """,
+                (created_by, brand, platform, destination_key, content_sha256, scheduled_at),
+            ).fetchone()
+        if qator is None:
+            raise DatabaseOperationError("Kontent qoralamasi saqlanmadi.")
+        return _content_queue_row(qator)
+
+
+def get_content_queue_item(item_id, created_by, db_path=DB_PATH):
+    item_id = _musbat_butun_sonni_tekshirish(item_id, "Kontent ID raqami")
+    _musbat_butun_sonni_tekshirish(created_by, "Ega ID raqami")
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        qator = conn.execute(
+            """
+            SELECT q.*,
+                (SELECT a.status FROM content_publication_attempts AS a
+                 WHERE a.content_queue_id = q.id) AS publication_attempt_status,
+                (SELECT a.attempt_no FROM content_publication_attempts AS a
+                 WHERE a.content_queue_id = q.id) AS publication_attempt_no,
+                (SELECT a.started_at FROM content_publication_attempts AS a
+                 WHERE a.content_queue_id = q.id) AS publication_attempt_started_at,
+                (SELECT h.outcome FROM content_publication_attempt_history AS h
+                 WHERE h.content_queue_id = q.id ORDER BY h.attempt_no DESC LIMIT 1)
+                    AS last_publication_resolution
+            FROM content_queue AS q WHERE q.id = ? AND q.created_by = ?
+            """,
+            (item_id, created_by),
+        ).fetchone()
+        return _content_queue_row(qator)
+
+
+def list_content_queue(created_by, limit=20, db_path=DB_PATH):
+    _musbat_butun_sonni_tekshirish(created_by, "Ega ID raqami")
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
+        raise ValueError("Navbat soni 1 dan 100 gacha bo'lishi kerak.")
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        qatorlar = conn.execute(
+            """
+            SELECT q.*,
+                (SELECT a.status FROM content_publication_attempts AS a
+                 WHERE a.content_queue_id = q.id) AS publication_attempt_status,
+                (SELECT a.attempt_no FROM content_publication_attempts AS a
+                 WHERE a.content_queue_id = q.id) AS publication_attempt_no,
+                (SELECT a.started_at FROM content_publication_attempts AS a
+                 WHERE a.content_queue_id = q.id) AS publication_attempt_started_at,
+                (SELECT h.outcome FROM content_publication_attempt_history AS h
+                 WHERE h.content_queue_id = q.id ORDER BY h.attempt_no DESC LIMIT 1)
+                    AS last_publication_resolution
+            FROM content_queue AS q WHERE q.created_by = ?
+            ORDER BY q.id DESC LIMIT ?
+            """,
+            (created_by, limit),
+        ).fetchall()
+        return [_content_queue_row(qator) for qator in qatorlar]
+
+
+def _media_hafta_boshini_tekshirish(week_start):
+    week_start = _sanani_tekshirish(week_start, "Media haftasi boshi")
+    if date.fromisoformat(week_start).weekday() != 0:
+        raise ValueError("Media hafta boshi dushanba sanasi bo'lishi kerak.")
+    return week_start
+
+
+def _media_byudjet_miqdorini_tekshirish(budget_minutes):
+    if isinstance(budget_minutes, bool) or not isinstance(budget_minutes, int):
+        raise ValueError("Haftalik media byudjeti butun daqiqada kiritilishi kerak.")
+    if not 0 <= budget_minutes <= 10080:
+        raise ValueError("Haftalik media byudjeti 0–10080 daqiqa oralig'ida bo'lishi kerak.")
+    return budget_minutes
+
+
+def _media_haftalik_byudjet_holati(conn, owner_id, week_start):
+    week_end = (date.fromisoformat(week_start) + timedelta(days=7)).isoformat()
+    row = conn.execute(
+        "SELECT * FROM media_weekly_budgets WHERE owner_id = ? AND week_start = ?",
+        (owner_id, week_start),
+    ).fetchone()
+    if row is None:
+        return None
+    result = dict(row)
+    result["week_end"] = (date.fromisoformat(week_end) - timedelta(days=1)).isoformat()
+    result["planned_minutes"] = conn.execute(
+        """
+        SELECT COALESCE(SUM(duration_minutes), 0)
+        FROM media_preparation_blocks
+        WHERE owner_id = ? AND preparation_date >= ? AND preparation_date < ?
+          AND status IN ('scheduled', 'completed')
+        """,
+        (owner_id, week_start, week_end),
+    ).fetchone()[0]
+    result["remaining_minutes"] = max(0, result["budget_minutes"] - result["planned_minutes"])
+    result["over_budget_minutes"] = max(0, result["planned_minutes"] - result["budget_minutes"])
+    return result
+
+
+def set_media_weekly_budget(owner_id, week_start, budget_minutes, db_path=DB_PATH):
+    """Egasining bir haftalik media tayyorlov daqiqa chegarasini saqlaydi."""
+    owner_id = _musbat_butun_sonni_tekshirish(owner_id, "Ega ID raqami")
+    week_start = _media_hafta_boshini_tekshirish(week_start)
+    budget_minutes = _media_byudjet_miqdorini_tekshirish(budget_minutes)
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            INSERT INTO media_weekly_budgets (owner_id, week_start, budget_minutes)
+            VALUES (?, ?, ?)
+            ON CONFLICT(owner_id, week_start) DO UPDATE SET
+                budget_minutes = excluded.budget_minutes,
+                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            """,
+            (owner_id, week_start, budget_minutes),
+        )
+        return _media_haftalik_byudjet_holati(conn, owner_id, week_start)
+
+
+def get_media_weekly_budget(owner_id, week_start, db_path=DB_PATH):
+    """Haftalik media daqiqa chegarasi va sarflangan vaqtni qaytaradi."""
+    owner_id = _musbat_butun_sonni_tekshirish(owner_id, "Ega ID raqami")
+    week_start = _media_hafta_boshini_tekshirish(week_start)
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        return _media_haftalik_byudjet_holati(conn, owner_id, week_start)
+
+
+def get_media_preparation_for_queue(owner_id, content_queue_id, db_path=DB_PATH):
+    owner_id = _musbat_butun_sonni_tekshirish(owner_id, "Ega ID raqami")
+    content_queue_id = _musbat_butun_sonni_tekshirish(content_queue_id, "Kontent ID raqami")
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT * FROM media_preparation_blocks
+            WHERE owner_id = ? AND content_queue_id = ?
+            """,
+            (owner_id, content_queue_id),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+
+def get_media_preparation_blocks(owner_id, preparation_date, db_path=DB_PATH):
+    owner_id = _musbat_butun_sonni_tekshirish(owner_id, "Ega ID raqami")
+    preparation_date = _sanani_tekshirish(preparation_date, "Tayyorlov sanasi")
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM media_preparation_blocks
+            WHERE owner_id = ? AND preparation_date = ? AND status = 'scheduled'
+            ORDER BY start_time, id
+            """,
+            (owner_id, preparation_date),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+
+def reserve_media_preparation(
+    owner_id, content_queue_id, preparation_date, start_time, end_time,
+    duration_minutes, db_path=DB_PATH,
+):
+    """Tayyorlov vaqtini byudjet va darslar bilan bir tranzaksiyada tekshirib saqlaydi."""
+    owner_id = _musbat_butun_sonni_tekshirish(owner_id, "Ega ID raqami")
+    content_queue_id = _musbat_butun_sonni_tekshirish(content_queue_id, "Kontent ID raqami")
+    preparation_date = _sanani_tekshirish(preparation_date, "Tayyorlov sanasi")
+    start_time = _akademik_vaqtni_tekshirish(start_time, "Tayyorlov boshlanish vaqti")
+    end_time = _akademik_vaqtni_tekshirish(end_time, "Tayyorlov tugash vaqti")
+    if isinstance(duration_minutes, bool) or not isinstance(duration_minutes, int):
+        raise ValueError("Tayyorlov davomiyligi butun daqiqada kiritilishi kerak.")
+    if not 1 <= duration_minutes <= 1440:
+        raise ValueError("Tayyorlov davomiyligi 1–1440 daqiqa bo'lishi kerak.")
+    start_minute = int(start_time[:2]) * 60 + int(start_time[3:])
+    end_minute = int(end_time[:2]) * 60 + int(end_time[3:])
+    if end_minute - start_minute != duration_minutes:
+        raise ValueError("Tayyorlov davomiyligi boshlanish va tugash vaqtiga mos emas.")
+
+    week_start = (
+        date.fromisoformat(preparation_date)
+        - timedelta(days=date.fromisoformat(preparation_date).weekday())
+    ).isoformat()
+    timezone_name = "Asia/Tashkent"
+    preparation_end = datetime.combine(
+        date.fromisoformat(preparation_date), datetime.strptime(end_time, "%H:%M").time(),
+        tzinfo=ZoneInfo(timezone_name),
+    ).astimezone(timezone.utc)
+
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        queue = conn.execute(
+            "SELECT * FROM content_queue WHERE id = ? AND created_by = ?",
+            (content_queue_id, owner_id),
+        ).fetchone()
+        if queue is None:
+            raise ValueError("Bu ID bilan egaga tegishli media qoralamasi topilmadi.")
+        if queue["status"] in {"published", "cancelled", "rejected"}:
+            raise ValueError("Yakunlangan yoki bekor qilingan postga tayyorlov rejalab bo'lmaydi.")
+        publication_at = datetime.fromisoformat(
+            queue["scheduled_at"].replace("Z", "+00:00")
+        ).astimezone(timezone.utc)
+        if preparation_end > publication_at:
+            raise ValueError("Tayyorlov bloki rejalashtirilgan nashrdan keyin tugamasligi kerak.")
+
+        budget = conn.execute(
+            "SELECT budget_minutes FROM media_weekly_budgets WHERE owner_id = ? AND week_start = ?",
+            (owner_id, week_start),
+        ).fetchone()
+        if budget is None:
+            raise ValueError(
+                f"{week_start} haftasi uchun media byudjeti belgilanmagan. Avval /media_budget buyrug'ini ishlating."
+            )
+        existing = conn.execute(
+            """
+            SELECT * FROM media_preparation_blocks
+            WHERE owner_id = ? AND content_queue_id = ?
+            """,
+            (owner_id, content_queue_id),
+        ).fetchone()
+        if existing is not None and existing["status"] == "completed":
+            raise ValueError("Bajarilgan tayyorlov blokini qayta rejalab bo'lmaydi.")
+        previous_minutes = conn.execute(
+            """
+            SELECT COALESCE(SUM(duration_minutes), 0)
+            FROM media_preparation_blocks
+            WHERE owner_id = ? AND preparation_date >= ? AND preparation_date < ?
+              AND status IN ('scheduled', 'completed') AND content_queue_id <> ?
+            """,
+            (owner_id, week_start, (date.fromisoformat(week_start) + timedelta(days=7)).isoformat(), content_queue_id),
+        ).fetchone()[0]
+        requested_total = previous_minutes + duration_minutes
+        if requested_total > budget["budget_minutes"]:
+            raise ValueError(
+                f"Haftalik media byudjeti oshadi: {requested_total}/{budget['budget_minutes']} daqiqa. "
+                "Yangi blok saqlanmadi."
+            )
+
+        busy = _sanadagi_jadval_va_band_vaqtlar(conn, preparation_date)
+        if existing is not None:
+            busy = [
+                interval for interval in busy
+                if not (
+                    interval.get("busy_type") == "media_preparation"
+                    and interval.get("content_queue_id") == content_queue_id
+                )
+            ]
+        _kesishuvni_tekshirish(
+            [{
+                "task_title": f"Media tayyorlovi #{content_queue_id}",
+                "start_time": start_time,
+                "end_time": end_time,
+            }],
+            busy,
+        )
+        conn.execute(
+            """
+            INSERT INTO media_preparation_blocks (
+                owner_id, content_queue_id, preparation_date, start_time, end_time,
+                duration_minutes, timezone_name, status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'scheduled')
+            ON CONFLICT(owner_id, content_queue_id) DO UPDATE SET
+                preparation_date = excluded.preparation_date,
+                start_time = excluded.start_time,
+                end_time = excluded.end_time,
+                duration_minutes = excluded.duration_minutes,
+                timezone_name = excluded.timezone_name,
+                status = 'scheduled',
+                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            """,
+            (owner_id, content_queue_id, preparation_date, start_time, end_time, duration_minutes, timezone_name),
+        )
+        row = conn.execute(
+            """
+            SELECT * FROM media_preparation_blocks
+            WHERE owner_id = ? AND content_queue_id = ?
+            """,
+            (owner_id, content_queue_id),
+        ).fetchone()
+        state = _media_haftalik_byudjet_holati(conn, owner_id, week_start)
+        result = dict(row)
+        result["budget_minutes"] = state["budget_minutes"]
+        result["planned_minutes"] = state["planned_minutes"]
+        result["remaining_minutes"] = state["remaining_minutes"]
+        result["over_budget_minutes"] = state["over_budget_minutes"]
+        return result
+
+
+def get_content_calendar(owner_id, week_date=None, db_path=DB_PATH):
+    """Hafta sanasi, platformalar va tayyorlov bloklarini egaga ko'rsatish uchun oladi."""
+    owner_id = _musbat_butun_sonni_tekshirish(owner_id, "Ega ID raqami")
+    week_date = _sanani_tekshirish(week_date or _bugungi_sana_toshkent(), "Kalendar sanasi")
+    week_start_date = date.fromisoformat(week_date) - timedelta(days=date.fromisoformat(week_date).weekday())
+    week_start = week_start_date.isoformat()
+    week_end_date = week_start_date + timedelta(days=7)
+    timezone_name = ZoneInfo("Asia/Tashkent")
+    start_utc = datetime.combine(week_start_date, datetime.min.time(), tzinfo=timezone_name)
+    end_utc = datetime.combine(week_end_date, datetime.min.time(), tzinfo=timezone_name)
+    start_utc_text = start_utc.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    end_utc_text = end_utc.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT q.*, p.id AS preparation_id, p.preparation_date, p.start_time AS preparation_start,
+                   p.end_time AS preparation_end, p.duration_minutes AS preparation_minutes,
+                   p.timezone_name AS preparation_timezone, p.status AS preparation_status
+            FROM content_queue AS q
+            LEFT JOIN media_preparation_blocks AS p
+              ON p.owner_id = q.created_by AND p.content_queue_id = q.id
+            WHERE q.created_by = ? AND (
+                (q.scheduled_at >= ? AND q.scheduled_at < ?)
+                OR (p.preparation_date >= ? AND p.preparation_date < ?
+                    AND p.status <> 'cancelled')
+            )
+            ORDER BY q.scheduled_at, q.id
+            """,
+            (owner_id, start_utc_text, end_utc_text, week_start, week_end_date.isoformat()),
+        ).fetchall()
+        budget = _media_haftalik_byudjet_holati(conn, owner_id, week_start)
+        entries = []
+        for row in rows:
+            item = dict(row)
+            item["public_fields"] = json.loads(item.pop("public_fields_json"))
+            entries.append(item)
+        return {
+            "week_start": week_start,
+            "week_end": (week_end_date - timedelta(days=1)).isoformat(),
+            "timezone": "Asia/Tashkent",
+            "budget": budget,
+            "items": entries,
+        }
+
+
+def update_content_queue_draft(
+    item_id,
+    created_by,
+    expected_version,
+    *,
+    brand,
+    platform,
+    destination,
+    scheduled_at,
+    public_fields,
+    channel_type=None,
+    db_path=DB_PATH,
+):
+    """Matn yoki manzil o'zgarsa versiyani oshiradi va oldingi tasdiqni bekor qiladi."""
+    item_id = _musbat_butun_sonni_tekshirish(item_id, "Kontent ID raqami")
+    _musbat_butun_sonni_tekshirish(created_by, "Ega ID raqami")
+    _musbat_butun_sonni_tekshirish(expected_version, "Kontent versiyasi")
+    platform, destination, destination_key, scheduled_at, fields_json, content, content_sha256 = (
+        _content_queue_kiritishni_tekshirish(
+            created_by=created_by,
+            brand=brand,
+            platform=platform,
+            destination=destination,
+            scheduled_at=scheduled_at,
+            public_fields=public_fields,
+        )
+    )
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        qator = conn.execute(
+            "SELECT * FROM content_queue WHERE id = ? AND created_by = ?",
+            (item_id, created_by),
+        ).fetchone()
+        if qator is None:
+            raise ContentQueueConflictError("Bu kontent qoralamasi topilmadi.")
+        if qator["version"] != expected_version:
+            raise ContentQueueConflictError("Kontent qoralamasi yangilangan. Yangi ko'rinishni tekshiring.")
+        if qator["status"] in {"published", "cancelled"}:
+            raise ContentQueueConflictError("Yakunlangan kontent qoralamasini tahrirlab bo'lmaydi.")
+        preparation = conn.execute(
+            """
+            SELECT preparation_date, end_time FROM media_preparation_blocks
+            WHERE owner_id = ? AND content_queue_id = ? AND status = 'scheduled'
+            """,
+            (created_by, item_id),
+        ).fetchone()
+        if preparation is not None:
+            preparation_end = datetime.combine(
+                date.fromisoformat(preparation["preparation_date"]),
+                datetime.strptime(preparation["end_time"], "%H:%M").time(),
+                tzinfo=ZoneInfo("Asia/Tashkent"),
+            ).astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+            if scheduled_at < preparation_end:
+                raise ContentQueueConflictError(
+                    "Nashr vaqti tayyorlov bloki tugashidan oldin bo'lmaydi. Avval tayyorlov vaqtini yangilang."
+                )
+        if channel_type is None and qator["channel_type"] is not None:
+            channel_type = qator["channel_type"]
+        if channel_type not in {None, "open", "vip"} or (
+            channel_type is not None and brand != "Dominant FX"
+        ):
+            raise ContentQueueConflictError("Dominant FX kanal turi tahrirda o'zgartirilmaydi.")
+        urinish = conn.execute(
+            "SELECT status FROM content_publication_attempts WHERE content_queue_id = ?",
+            (item_id,),
+        ).fetchone()
+        if urinish is not None:
+            raise ContentQueueConflictError("Nashr urinishi boshlangan qoralama tahrirlanmaydi.")
+        if (
+            qator["brand"] == brand
+            and qator["platform"] == platform
+            and qator["channel_type"] == channel_type
+            and qator["destination"] == destination
+            and qator["scheduled_at"] == scheduled_at
+            and qator["public_fields_json"] == fields_json
+            and qator["content"] == content
+        ):
+            return _content_queue_row(qator)
+        conn.execute(
+            """
+            UPDATE content_queue SET
+                brand = ?, platform = ?, destination = ?, destination_key = ?, channel_type = ?, public_fields_json = ?,
+                content = ?, content_sha256 = ?, scheduled_at = ?, version = version + 1,
+                status = 'draft', confirmation_token = NULL, approval_fingerprint = NULL,
+                approved_version = NULL, approved_content_sha256 = NULL,
+                approved_destination = NULL, approved_scheduled_at = NULL,
+                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            WHERE id = ? AND created_by = ? AND version = ?
+            """,
+            (
+                brand, platform, destination, destination_key, channel_type, fields_json, content, content_sha256,
+                scheduled_at, item_id, created_by, expected_version,
+            ),
+        )
+        yangi = conn.execute(
+            "SELECT * FROM content_queue WHERE id = ? AND created_by = ?",
+            (item_id, created_by),
+        ).fetchone()
+        return _content_queue_row(yangi)
+
+
+def request_content_queue_approval(item_id, created_by, expected_version, db_path=DB_PATH):
+    """Tasdiq tugmasini ayni matn, manzil, vaqt va versiyaga bog'laydi."""
+    item_id = _musbat_butun_sonni_tekshirish(item_id, "Kontent ID raqami")
+    _musbat_butun_sonni_tekshirish(created_by, "Ega ID raqami")
+    _musbat_butun_sonni_tekshirish(expected_version, "Kontent versiyasi")
+    token = secrets.token_urlsafe(12)
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        qator = conn.execute(
+            "SELECT * FROM content_queue WHERE id = ? AND created_by = ?",
+            (item_id, created_by),
+        ).fetchone()
+        if qator is None:
+            raise ContentQueueConflictError("Bu kontent qoralamasi topilmadi.")
+        if qator["version"] != expected_version or qator["status"] != "draft":
+            raise ContentQueueConflictError("Qoralama o'zgargan. Avval joriy ko'rinishni tekshiring.")
+        urinish = conn.execute(
+            "SELECT status FROM content_publication_attempts WHERE content_queue_id = ?",
+            (item_id,),
+        ).fetchone()
+        if urinish is not None:
+            raise ContentQueueConflictError("Nashr urinishi boshlangan qoralama tasdiqlanmaydi.")
+        fingerprint = _content_queue_fingerprint(qator)
+        conn.execute(
+            """
+            UPDATE content_queue SET status = 'pending_approval', confirmation_token = ?,
+                approval_fingerprint = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            WHERE id = ? AND created_by = ? AND version = ? AND status = 'draft'
+            """,
+            (token, fingerprint, item_id, created_by, expected_version),
+        )
+        return _content_queue_row(
+            conn.execute("SELECT * FROM content_queue WHERE id = ?", (item_id,)).fetchone()
+        )
+
+
+def approve_content_queue_item(item_id, created_by, version, token, db_path=DB_PATH):
+    """Faqat joriy ko'rinishdagi, egaga tegishli tasdiqni approved holatiga o'tkazadi."""
+    item_id = _musbat_butun_sonni_tekshirish(item_id, "Kontent ID raqami")
+    _musbat_butun_sonni_tekshirish(created_by, "Ega ID raqami")
+    _musbat_butun_sonni_tekshirish(version, "Kontent versiyasi")
+    if not isinstance(token, str) or not token:
+        raise ContentQueueConflictError("Tasdiq tugmasi eskirgan yoki noto'g'ri.")
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        qator = conn.execute(
+            "SELECT * FROM content_queue WHERE id = ? AND created_by = ?",
+            (item_id, created_by),
+        ).fetchone()
+        if qator is None:
+            raise ContentQueueConflictError("Bu kontent qoralamasi topilmadi.")
+        joriy_fingerprint = _content_queue_fingerprint(qator)
+        if (
+            qator["status"] != "pending_approval"
+            or qator["version"] != version
+            or not secrets.compare_digest(qator["confirmation_token"] or "", token)
+            or not secrets.compare_digest(qator["approval_fingerprint"] or "", joriy_fingerprint)
+        ):
+            raise ContentQueueConflictError("Tasdiq eskirgan. Yangi ko'rinishni ochib, qayta tekshiring.")
+        conn.execute(
+            """
+            UPDATE content_queue SET status = 'approved', confirmation_token = NULL,
+                approval_fingerprint = NULL, approved_version = version,
+                approved_content_sha256 = content_sha256, approved_destination = destination,
+                approved_scheduled_at = scheduled_at,
+                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            WHERE id = ? AND created_by = ? AND version = ? AND status = 'pending_approval'
+            """,
+            (item_id, created_by, version),
+        )
+        return _content_queue_row(
+            conn.execute("SELECT * FROM content_queue WHERE id = ?", (item_id,)).fetchone()
+        )
+
+
+def reject_content_queue_item(item_id, created_by, version, token, db_path=DB_PATH):
+    """Rad etilgan qoralamani navbatda qoldiradi, lekin tasdiq tugmasini bekor qiladi."""
+    item_id = _musbat_butun_sonni_tekshirish(item_id, "Kontent ID raqami")
+    _musbat_butun_sonni_tekshirish(created_by, "Ega ID raqami")
+    _musbat_butun_sonni_tekshirish(version, "Kontent versiyasi")
+    if not isinstance(token, str) or not token:
+        raise ContentQueueConflictError("Rad etish tugmasi eskirgan yoki noto'g'ri.")
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        qator = conn.execute(
+            "SELECT * FROM content_queue WHERE id = ? AND created_by = ?",
+            (item_id, created_by),
+        ).fetchone()
+        if (
+            qator is None
+            or qator["status"] != "pending_approval"
+            or qator["version"] != version
+            or not secrets.compare_digest(qator["confirmation_token"] or "", token)
+            or not secrets.compare_digest(
+                qator["approval_fingerprint"] or "", _content_queue_fingerprint(qator)
+            )
+        ):
+            raise ContentQueueConflictError("Rad etish tugmasi eskirgan yoki bu qoralamaga tegishli emas.")
+        conn.execute(
+            """
+            UPDATE content_queue SET status = 'rejected', confirmation_token = NULL,
+                approval_fingerprint = NULL,
+                source_key = NULL,
+                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            WHERE id = ? AND created_by = ? AND version = ? AND status = 'pending_approval'
+            """,
+            (item_id, created_by, version),
+        )
+        conn.execute(
+            """
+            UPDATE media_preparation_blocks SET status = 'cancelled',
+                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            WHERE owner_id = ? AND content_queue_id = ? AND status = 'scheduled'
+            """,
+            (created_by, item_id),
+        )
+        return _content_queue_row(
+            conn.execute("SELECT * FROM content_queue WHERE id = ?", (item_id,)).fetchone()
+        )
+
+
+def begin_content_queue_edit(item_id, created_by, version, token, db_path=DB_PATH):
+    """Eski tasdiqni darhol bekor qilib, egaga xavfsiz tahrir oynasini ochadi."""
+    item_id = _musbat_butun_sonni_tekshirish(item_id, "Kontent ID raqami")
+    _musbat_butun_sonni_tekshirish(created_by, "Ega ID raqami")
+    _musbat_butun_sonni_tekshirish(version, "Kontent versiyasi")
+    if not isinstance(token, str) or not token:
+        raise ContentQueueConflictError("Tahrirlash tugmasi eskirgan yoki noto'g'ri.")
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        qator = conn.execute(
+            "SELECT * FROM content_queue WHERE id = ? AND created_by = ?",
+            (item_id, created_by),
+        ).fetchone()
+        if (
+            qator is None
+            or qator["status"] != "pending_approval"
+            or qator["version"] != version
+            or not secrets.compare_digest(qator["confirmation_token"] or "", token)
+            or not secrets.compare_digest(
+                qator["approval_fingerprint"] or "", _content_queue_fingerprint(qator)
+            )
+        ):
+            raise ContentQueueConflictError("Tahrirlash tugmasi eskirgan. Joriy qoralamani oching.")
+        conn.execute(
+            """
+            UPDATE content_queue SET status = 'draft', confirmation_token = NULL,
+                approval_fingerprint = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            WHERE id = ? AND created_by = ? AND version = ? AND status = 'pending_approval'
+            """,
+            (item_id, created_by, version),
+        )
+        return _content_queue_row(
+            conn.execute("SELECT * FROM content_queue WHERE id = ?", (item_id,)).fetchone()
+        )
+
+
+def cancel_content_queue_item(item_id, created_by, version, token, db_path=DB_PATH):
+    """Egasi tasdiq kutayotgan qoralamani bekor qiladi; u nashrga yaroqsiz qoladi."""
+    item_id = _musbat_butun_sonni_tekshirish(item_id, "Kontent ID raqami")
+    _musbat_butun_sonni_tekshirish(created_by, "Ega ID raqami")
+    _musbat_butun_sonni_tekshirish(version, "Kontent versiyasi")
+    if not isinstance(token, str) or not token:
+        raise ContentQueueConflictError("Bekor qilish tugmasi eskirgan yoki noto'g'ri.")
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        qator = conn.execute(
+            "SELECT * FROM content_queue WHERE id = ? AND created_by = ?",
+            (item_id, created_by),
+        ).fetchone()
+        if (
+            qator is None
+            or qator["status"] != "pending_approval"
+            or qator["version"] != version
+            or not secrets.compare_digest(qator["confirmation_token"] or "", token)
+            or not secrets.compare_digest(
+                qator["approval_fingerprint"] or "", _content_queue_fingerprint(qator)
+            )
+        ):
+            raise ContentQueueConflictError("Bekor qilish tugmasi eskirgan yoki yaroqsiz.")
+        conn.execute(
+            """
+            UPDATE content_queue SET status = 'cancelled', confirmation_token = NULL,
+                approval_fingerprint = NULL, source_key = NULL,
+                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            WHERE id = ? AND created_by = ? AND version = ? AND status = 'pending_approval'
+            """,
+            (item_id, created_by, version),
+        )
+        conn.execute(
+            """
+            UPDATE media_preparation_blocks SET status = 'cancelled',
+                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            WHERE owner_id = ? AND content_queue_id = ? AND status = 'scheduled'
+            """,
+            (created_by, item_id),
+        )
+        return _content_queue_row(
+            conn.execute("SELECT * FROM content_queue WHERE id = ?", (item_id,)).fetchone()
+        )
+
+
+def get_approved_content_payload(item_id, created_by, db_path=DB_PATH):
+    """Nashr adapteriga faqat tasdiqlangan va tasdiq nusxasi bilan teng matnni beradi."""
+    item_id = _musbat_butun_sonni_tekshirish(item_id, "Kontent ID raqami")
+    _musbat_butun_sonni_tekshirish(created_by, "Ega ID raqami")
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        qator = conn.execute(
+            "SELECT * FROM content_queue WHERE id = ? AND created_by = ?",
+            (item_id, created_by),
+        ).fetchone()
+        if qator is None:
+            raise ContentQueueConflictError("Bu kontent qoralamasi topilmadi.")
+        if (
+            qator["status"] != "approved"
+            or qator["approved_version"] != qator["version"]
+            or qator["approved_content_sha256"] != qator["content_sha256"]
+            or qator["approved_destination"] != qator["destination"]
+            or qator["approved_scheduled_at"] != qator["scheduled_at"]
+        ):
+            raise ContentQueueConflictError("Tasdiqlanmagan yoki o'zgargan kontent nashrga tayyor emas.")
+        urinish = conn.execute(
+            "SELECT status FROM content_publication_attempts WHERE content_queue_id = ?",
+            (item_id,),
+        ).fetchone()
+        if urinish is not None:
+            raise ContentQueueConflictError("Bu qoralama uchun nashr allaqachon boshlangan.")
+        return {
+            "id": qator["id"],
+            "version": qator["version"],
+            "brand": qator["brand"],
+            "platform": qator["platform"],
+            "destination": qator["destination"],
+            "scheduled_at": qator["scheduled_at"],
+            "content": qator["content"],
+            "content_sha256": qator["content_sha256"],
+        }
+
+
+def claim_content_queue_publication(
+    item_id, created_by, version, expected_destination, db_path=DB_PATH
+):
+    """Tasdiqlangan Hisobot nusxasiga bitta nashr urinishini biriktiradi."""
+    item_id = _musbat_butun_sonni_tekshirish(item_id, "Kontent ID raqami")
+    _musbat_butun_sonni_tekshirish(created_by, "Ega ID raqami")
+    _musbat_butun_sonni_tekshirish(version, "Kontent versiyasi")
+    expected_destination = _matnni_tekshirish(expected_destination, "Sinov kanali")
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        qator = conn.execute(
+            "SELECT * FROM content_queue WHERE id = ? AND created_by = ?",
+            (item_id, created_by),
+        ).fetchone()
+        if qator is None:
+            raise ContentQueueConflictError("Bu kontent qoralamasi topilmadi.")
+        if (
+            qator["status"] != "approved"
+            or qator["approved_version"] != qator["version"]
+            or qator["approved_content_sha256"] != qator["content_sha256"]
+            or qator["approved_destination"] != qator["destination"]
+            or qator["approved_scheduled_at"] != qator["scheduled_at"]
+            or qator["version"] != version
+        ):
+            raise ContentQueueConflictError("Tasdiqlangan nusxa o'zgargan yoki yaroqsiz.")
+        hisobot_posti = (
+            qator["brand"] == "Hisobot"
+            and qator["source_type"] in {"daily_report", "weekly_review"}
+            and qator["channel_type"] is None
+        )
+        dominant_fx_demo = (
+            qator["brand"] == "Dominant FX"
+            and qator["source_type"] == "manual"
+            and qator["channel_type"] in {"open", "vip"}
+        )
+        if (
+            qator["platform"] != "telegram"
+            or not (hisobot_posti or dominant_fx_demo)
+            or qator["destination"] != expected_destination
+        ):
+            raise ContentQueueConflictError("Bu post tegishli sinov kanaliga yuborishga ruxsat etilmagan.")
+        hozir = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        if qator["scheduled_at"] > hozir:
+            raise ContentQueueConflictError("Belgilangan nashr vaqti hali kelmadi.")
+        cursor = conn.execute(
+            """
+            INSERT OR IGNORE INTO content_publication_attempts (
+                content_queue_id, attempt_no, status, destination
+            ) VALUES (
+                ?,
+                (SELECT COALESCE(MAX(attempt_no), 0) + 1
+                 FROM content_publication_attempt_history WHERE content_queue_id = ?),
+                'sending', ?
+            )
+            """,
+            (item_id, item_id, expected_destination),
+        )
+        if cursor.rowcount != 1:
+            raise ContentQueueConflictError(
+                f"Bu qoralama bo'yicha nashr urinishi oldin boshlangan. /post_check {item_id} orqali tekshiring."
+            )
+        return {
+            "id": qator["id"],
+            "version": qator["version"],
+            "destination": qator["destination"],
+            "content": qator["content"],
+            "content_sha256": qator["content_sha256"],
+        }
+
+
+def complete_content_queue_publication(
+    item_id, created_by, version, telegram_message_id, db_path=DB_PATH
+):
+    """Telegram qaytargan xabar ID sini saqlab, postni e'lon qilingan deb belgilaydi."""
+    item_id = _musbat_butun_sonni_tekshirish(item_id, "Kontent ID raqami")
+    _musbat_butun_sonni_tekshirish(created_by, "Ega ID raqami")
+    _musbat_butun_sonni_tekshirish(version, "Kontent versiyasi")
+    if isinstance(telegram_message_id, bool) or not str(telegram_message_id).isdigit():
+        raise ValueError("Telegram xabar ID raqami musbat son bo'lishi kerak.")
+    telegram_message_id = str(telegram_message_id)
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT * FROM content_queue WHERE id = ? AND created_by = ? AND version = ?",
+            (item_id, created_by, version),
+        ).fetchone()
+        urinish = conn.execute(
+            "SELECT status FROM content_publication_attempts WHERE content_queue_id = ?",
+            (item_id,),
+        ).fetchone()
+        if row is None or urinish is None or urinish["status"] != "sending":
+            raise ContentQueueConflictError("Nashr urinishining holati saqlashga mos emas.")
+        conn.execute(
+            """
+            UPDATE content_publication_attempts SET status = 'sent',
+                telegram_message_id = ?, completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            WHERE content_queue_id = ? AND status = 'sending'
+            """,
+            (telegram_message_id, item_id),
+        )
+        cursor = conn.execute(
+            """
+            UPDATE content_queue SET status = 'published', external_message_id = ?,
+                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            WHERE id = ? AND created_by = ? AND version = ? AND status = 'approved'
+            """,
+            (telegram_message_id, item_id, created_by, version),
+        )
+        if cursor.rowcount != 1:
+            raise ContentQueueConflictError("Nashr navbatiga natija yozilmadi.")
+        return _content_queue_row(
+            conn.execute("SELECT * FROM content_queue WHERE id = ?", (item_id,)).fetchone()
+        )
+
+
+def fail_content_queue_publication(item_id, error_type, db_path=DB_PATH):
+    """Nashr xatosining faqat turini saqlaydi, mazmun yoki maxfiy qiymatni emas."""
+    item_id = _musbat_butun_sonni_tekshirish(item_id, "Kontent ID raqami")
+    error_type = re.sub(r"[^A-Za-z0-9_]", "", str(error_type))[:80] or "Noma'lumXato"
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            UPDATE content_publication_attempts SET status = 'failed', error_type = ?,
+                completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            WHERE content_queue_id = ? AND status = 'sending'
+            """,
+            (error_type, item_id),
+        )
+        row = conn.execute(
+            "SELECT * FROM content_publication_attempts WHERE content_queue_id = ?",
+            (item_id,),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+
+def resolve_content_publication_attempt(
+    item_id, owner_id, attempt_no, outcome, telegram_message_id=None, db_path=DB_PATH
+):
+    """Egasi kanalni tekshirgach noma'lum nashr urinishini yakunlaydi."""
+    item_id = _musbat_butun_sonni_tekshirish(item_id, "Kontent ID raqami")
+    owner_id = _musbat_butun_sonni_tekshirish(owner_id, "Ega ID raqami")
+    attempt_no = _musbat_butun_sonni_tekshirish(attempt_no, "Nashr urinish raqami")
+    if outcome not in {"sent", "not_sent"}:
+        raise ValueError("Natija yuborildi yoki yuborilmadi bo'lishi kerak.")
+    if outcome == "sent":
+        if (
+            isinstance(telegram_message_id, bool)
+            or not str(telegram_message_id or "").isdigit()
+            or int(telegram_message_id) < 1
+        ):
+            raise ValueError("Yuborilgan post uchun musbat Telegram xabar ID si kerak.")
+        telegram_message_id = str(telegram_message_id)
+    elif telegram_message_id is not None:
+        raise ValueError("Yuborilmadi holatida xabar ID si kiritilmaydi.")
+
+    initialize_database(db_path)
+    with connection_manager(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        qator = conn.execute(
+            "SELECT * FROM content_queue WHERE id = ? AND created_by = ?",
+            (item_id, owner_id),
+        ).fetchone()
+        if qator is None:
+            raise ContentQueueConflictError("Bu egaga tegishli qoralama topilmadi.")
+        urinish = conn.execute(
+            "SELECT * FROM content_publication_attempts WHERE content_queue_id = ?",
+            (item_id,),
+        ).fetchone()
+        tarix = conn.execute(
+            """
+            SELECT * FROM content_publication_attempt_history
+            WHERE content_queue_id = ? AND attempt_no = ?
+            """,
+            (item_id, attempt_no),
+        ).fetchone()
+
+        if urinish is None:
+            if (
+                tarix is not None
+                and outcome == "not_sent"
+                and tarix["outcome"] == "owner_confirmed_not_sent"
+                and qator["status"] == "approved"
+            ):
+                return _content_queue_row(qator)
+            if (
+                tarix is not None
+                and outcome == "sent"
+                and tarix["outcome"] == "owner_confirmed_sent"
+                and tarix["telegram_message_id"] == telegram_message_id
+                and qator["status"] == "published"
+                and qator["external_message_id"] == telegram_message_id
+            ):
+                return _content_queue_row(qator)
+            raise ContentQueueConflictError("Bu urinish topilmadi yoki boshqa amal bilan yakunlangan.")
+
+        if urinish["attempt_no"] != attempt_no:
+            raise ContentQueueConflictError("Urinish raqami eskirgan. /post_queue holatini yangilang.")
+        if urinish["status"] == "sent":
+            if (
+                outcome == "sent"
+                and urinish["telegram_message_id"] == telegram_message_id
+                and qator["status"] == "published"
+            ):
+                return _content_queue_row(qator)
+            raise ContentQueueConflictError("Bu urinish allaqachon yakunlangan.")
+        if urinish["status"] not in {"sending", "failed"}:
+            raise ContentQueueConflictError("Bu urinishni egasi tekshirishi shart emas yoki u yaroqsiz.")
+        if urinish["status"] == "sending":
+            try:
+                boshlangan = datetime.fromisoformat(
+                    urinish["started_at"].replace("Z", "+00:00")
+                )
+            except (AttributeError, ValueError):
+                raise ContentQueueConflictError(
+                    "Yuborish urinishining vaqti tekshirilmadi. Kanalni qo'lda tekshiring."
+                ) from None
+            if datetime.now(timezone.utc) - boshlangan.astimezone(timezone.utc) < timedelta(minutes=2):
+                raise ContentQueueConflictError(
+                    "Yuborish jarayoni hali yakunlanmagan. Ikki daqiqa kutib, kanalni qayta tekshiring."
+                )
+        if qator["status"] != "approved":
+            raise ContentQueueConflictError("Tekshirilayotgan urinish tasdiqlangan qoralamaga tegishli emas.")
+        if tarix is not None:
+            raise ContentQueueConflictError("Bu urinish bo'yicha egasining qarori oldin saqlangan.")
+
+        yakun = "owner_confirmed_sent" if outcome == "sent" else "owner_confirmed_not_sent"
+        conn.execute(
+            """
+            INSERT INTO content_publication_attempt_history (
+                content_queue_id, attempt_no, version, outcome, destination,
+                telegram_message_id, error_type, confirmed_by
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                item_id, attempt_no, qator["version"], yakun, urinish["destination"],
+                telegram_message_id, urinish["error_type"], owner_id,
+            ),
+        )
+        if outcome == "sent":
+            conn.execute(
+                """
+                UPDATE content_publication_attempts SET status = 'sent',
+                    telegram_message_id = ?,
+                    completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                WHERE content_queue_id = ? AND attempt_no = ? AND status IN ('sending', 'failed')
+                """,
+                (telegram_message_id, item_id, attempt_no),
+            )
+            conn.execute(
+                """
+                UPDATE content_queue SET status = 'published', external_message_id = ?,
+                    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                WHERE id = ? AND created_by = ? AND status = 'approved'
+                """,
+                (telegram_message_id, item_id, owner_id),
+            )
+            saved = conn.execute(
+                "SELECT status, external_message_id FROM content_queue WHERE id = ? AND created_by = ?",
+                (item_id, owner_id),
+            ).fetchone()
+            if saved is None or saved["status"] != "published" or saved["external_message_id"] != telegram_message_id:
+                raise ContentQueueConflictError("Tasdiqlangan yuborish ID si qoralamaga bog'lanmadi.")
+        else:
+            conn.execute(
+                "DELETE FROM content_publication_attempts WHERE content_queue_id = ? AND attempt_no = ?",
+                (item_id, attempt_no),
+            )
+        return _content_queue_row(
+            conn.execute(
+                "SELECT * FROM content_queue WHERE id = ? AND created_by = ?",
+                (item_id, owner_id),
+            ).fetchone()
+        )
 
 
 def get_yhq_quiz_state(attempt_id, user_id, db_path=DB_PATH):

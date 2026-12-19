@@ -70,6 +70,31 @@ def test_soatsiz_muddat_sana_bilan_chiqadi(sinov_bazasi, monkeypatch):
     assert klaviatura is not None
 
 
+def test_vip_muddati_yaqinligi_faqat_egaga_yuboriladigan_eslatmaga_kiradi(
+    sinov_bazasi, monkeypatch
+):
+    monkeypatch.setenv("ALLOWED_USER_ID", "7331001")
+    monkeypatch.setenv("TIMEZONE", "Asia/Tashkent")
+    monkeypatch.setenv("VIP_EXPIRY_WARNING_DAYS", "7")
+    hozir = datetime(2026, 12, 7, 8, 0, tzinfo=HUDUD)
+    database.add_vip_subscriber(
+        7331001, "Yaqin maxfiy obuna", "2026-12-10", db_path=sinov_bazasi
+    )
+    database.add_vip_subscriber(
+        7331001, "Uzoq maxfiy obuna", "2026-12-20", db_path=sinov_bazasi
+    )
+
+    natija = daily_reminder.eslatmani_yuborish(
+        now=hozir, db_path=sinov_bazasi, dry_run=True
+    )
+
+    assert "VIP obuna muddati yaqin (faqat egaga)" in natija["text"]
+    assert "Yaqin maxfiy obuna" in natija["text"]
+    assert "Uzoq maxfiy obuna" not in natija["text"]
+    assert natija["status"] == "dry_run"
+    assert database.get_daily_reminder_log(7331001, "2026-12-07", db_path=sinov_bazasi) is None
+
+
 def test_quruq_sinov_ikki_marta_yubormaydi_va_urinishni_qayd_etmaydi(
     sinov_bazasi, monkeypatch
 ):

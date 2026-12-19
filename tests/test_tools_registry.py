@@ -25,7 +25,7 @@ def _vosita(bazasi, nom="Sinov vositasi", soha="Dasturlash"):
 def test_migratsiya_takror_ishlaganda_reestr_va_holatlar_saqlanadi(sinov_bazasi):
     with database.connection_manager(sinov_bazasi) as conn:
         versions = [row[0] for row in conn.execute("SELECT version FROM schema_migrations ORDER BY version")]
-    assert versions[-1] == 21
+    assert versions[-1] == 28
 
     python = _vosita(sinov_bazasi, "Python muhiti")
     python = database.update_tool_registry_state(

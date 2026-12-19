@@ -745,3 +745,123 @@ O'n yettinchi migratsiya til mashg'ulotlari hamda lug'at kartalarini qo'shadi. `
 | `wellness_log.created_by`, `created_at`, `updated_at` | Qayd egasi va vaqt tamg'alari. |
 
 `record_reading_entry` qaydni qo'shadi; `get_reading_logs` sana bo'yicha ro'yxatlaydi. `record_wellness_log` bir kunda bitta yozuvni yaratadi yoki yangilaydi. Yangi so'rovda ekran vaqti `None` bo'lsa, oldin aniq kiritilgan qiymat saqlanadi. `respond_to_walk_suggestion` egasining qabul yoki rad qarorini bitta tranzaksiyada qayd etadi; takror bosish ikkinchi qaror yoki vazifa yaratmaydi. `/mutolaa`, `/salomatlik`, `/note` va `/review` shaxsiy chatdagi egaga xos buyruqlardir; `/read` va `/sport` qisqa nomlari ham ishlaydi. Haftalik mutolaa va sport yig'indilari AI tahliliga fakt sifatida uzatiladi; kitob nomlari, kunlik salomatlik qatorlari, charchoq baholari va ekran vaqti AI so'roviga qo'shilmaydi. `NULL` ekran vaqti egasiga `kiritilmagan` deb ko'rsatiladi.
+
+## `content_queue` jadvali
+
+22-migratsiya W09-L01 kontent navbati va egasi tasdig'i uchun `content_queue` jadvalini yaratadi. 23-migratsiya Hisobot manbasini va nashr urinishlarini qayd etish maydonlarini qo'shadi. 24-migratsiya Dominant FX postining kanal turini biriktiradi. Jadval quyidagi maydonlarni saqlaydi:
+
+| Ustun | Vazifasi |
+| --- | --- |
+| `id`, `created_by` | Qoralamaning doimiy raqami va uni boshqaradigan egasi. |
+| `brand`, `platform`, `destination` | `Hisobot`, `Dominant FX`, `Bayzak0f` yoki `Fiscaluxe` brendi, platforma turi va aniq kanal yoki manzil. |
+| `public_fields_json`, `content` | Ommaga chiqarishga ruxsat etilgan maydonlar nusxasi va ulardan tuzilgan yakuniy matn. |
+| `content_sha256`, `version` | Matn izi va tahrir ortidan oshadigan qoralama versiyasi. |
+| `scheduled_at` | Vaqt mintaqasi aniq ko'rsatilgan, UTC ga o'tkazilgan nashr reja vaqti. |
+| `status` | `draft`, `pending_approval`, `approved`, `rejected`, `published` yoki `cancelled` holati. |
+| `confirmation_token`, `approval_fingerprint` | Bir martalik tasdiqni ayni ID, versiya, matn, manzil va reja vaqtiga bog'laydi. |
+| `approved_version`, `approved_content_sha256`, `approved_destination`, `approved_scheduled_at` | Tasdiqlangan paytdagi matn, manzil va vaqt nusxasi. |
+| `external_message_id` | Telegram muvaffaqiyatli yuborganda qaytargan xabar ID si. |
+| `source_type`, `source_reference`, `source_key` | Qoralama turi, manba yozuvi va takror qoralamani to'xtatuvchi barqaror kalit. Kunlik yoki haftalik hisobot manbasi bilan biriktiriladi. |
+| `channel_type` | Dominant FX demo postida `open` yoki `vip` kanal turini saqlaydi; boshqa brendlar uchun `NULL`. Kanal turi tasdiq barmoq izi tarkibiga kiradi. |
+
+Ommaga chiqariladigan maydonlarning ruxsat ro'yxati `title`, `body`, `hashtags` va HTTPS ko'rinishidagi `source_urls` dan iborat. Qoralama yaratishda boshqa kalitlar, shu jumladan maxfiy sinov maydoni, saqlash va ko'rsatishdan oldin tashlab yuboriladi. Foydalanuvchining xom qaydlari, AI so'rov konteksti, API kalitlari va ichki izohlar nashr matniga qo'shilmaydi. Yig'ilgan matn 3000 belgidan oshmasligi kerak.
+
+Brend, platforma, manzil, matn va vaqt bir xil bo'lgan faol yozuv ikkinchi marta qo'shilmaydi. Kunlik hisobot uchun bitta Toshkent sanasi, haftalik post uchun bitta tasdiqlangan tahlil ID si manba kalitidir. `rejected` yoki `cancelled` yozuv keyinchalik yangi qoralama yaratishga xalaqit bermaydi. Har bir tahrir `version` ni oshiradi, tasdiq tokenini o'chiradi va holatni `draft` ga qaytaradi. Telegram tugmasi faqat egasining shaxsiy chatida ishlaydi. Hisobot qoralamasidagi `Tahrirlash` tugmasi eski tasdiqni darhol bekor qiladi; `Bekor qilish` uni nashrga yaroqsiz qiladi. Eski tugma versiya yoki token mos kelmasa rad etiladi. Tasdiqlashda matn xeshi, manzil, vaqt va tasdiqlangan versiya qayta tekshiriladi. W09-L02 adapteri faqat `HISOBOT_TEST_CHANNEL_ID` bilan sozlangan Telegram kanaliga kunlik yoki haftalik Hisobot qoralamasini yuboradi.
+
+## `content_publication_attempts` jadvali
+
+Har bir `content_queue` yozuvi uchun ko'pi bilan bitta Telegram nashr urinishini atomar egallaydi. `sending`, `sent` va `failed` holatlari qayd etiladi. Telegram `message_id` qaytarganda u urinishga va `content_queue.external_message_id` ga tranzaksiya bilan yozilib, navbat `published` bo'ladi. Tarmoq javobi noaniq qolsa takroriy yuborish to'xtatiladi; bot qoralamani yana yubormaydi. Bunday holatni egasi sinov kanalida qo'lda tekshiradi.
+
+`get_daily_completed_task_count(local_date)` faqat Toshkent mahalliy sanasiga tushgan `completed_at` yozuvlarini sanaydi. `get_latest_confirmed_weekly_review()` faqat `confirmed` holatdagi oxirgi haftalik tahlilni qaytaradi. Kunlik va haftalik nashr qoralamalari manba kaliti orqali idempotent yaratiladi; haftalik post javoblar JSON ini yoki `daily_notes` xom matnini o'qimaydi.
+
+Dominant FX uchun 24-migratsiyadagi `channel_type` faqat `open` yoki `vip` bo'ladi va faqat manbali, qo'lda kiritilgan Dominant FX qoralamasida ruxsat etiladi. `DOMINANT_FX_OPEN_TEST_CHANNEL_ID` va `DOMINANT_FX_VIP_TEST_CHANNEL_ID` alohida `.env` sozlamalari bo'lib, ikkalasi ham mavjud va qiymatlari turlicha bo'lmasa qoralama tasdiqlanmaydi. Yuborishda qayta tekshiruv `destination` ni tegishli sozlamaga tenglashtiradi. Umumiy `/post_edit` Dominant FX qoralamasidagi manba, vaqt, bozor vositasi, tahlil turi, kanal sarlavhasi va demo xavfsizlik izohini o'zgartira olmaydi; faqat kuzatuv va o'quv izohi tahrirlanadi. Tahrirdan so'ng oldingi tasdiq bekor bo'ladi.
+
+AI tahrir so'rovi `sensitive` sifatida yuboriladi; ikkilamchi provayderga o'tish roziligi berilmaydi. AI ga faqat bozor vositasi, tahlil turi, muallif kuzatuvi va o'quv izohi beriladi. Ixtiyoriy narx va yo'nalish AI promptiga kirmaydi; berilmagan qiymat qoralamada umuman chiqarilmaydi. Javob JSON sxemasi, kirill harflari va muallif kiritmagan raqamlar bo'yicha tekshiriladi. Postda demo/o'quv cheklovi ko'rsatiladi, real savdo qarori yoki tavsiyasi berilmaydi.
+
+## `vip_subscribers` jadvali
+
+24-migratsiya VIP obuna muddatlarini faqat egaga ko'rinadigan alohida jadvalda saqlaydi.
+
+| Ustun | Vazifasi |
+| --- | --- |
+| `id` | Obuna yozuvining doimiy identifikatori. |
+| `owner_id` | Telegram egasining raqami; o'qish va tahrirlash so'rovlari shu egaga cheklanadi. |
+| `subscriber_label`, `subscriber_key` | Egasi tanlagan qisqa maxfiy belgi va takrorni to'xtatadigan normallashtirilgan kalit. Aloqa ma'lumotlari talab qilinmaydi. |
+| `expires_on` | Obunaning mahalliy sana bo'yicha tugash kuni. |
+| `status` | `active`, `paused`, `cancelled` yoki `expired`. Tugash sanasi o'tgan faol yozuv o'qilganda `expired` holatiga o'tadi. |
+| `created_at`, `updated_at` | Yozuv yaratilgan va oxirgi yangilangan UTC vaqti. |
+
+`add_vip_subscriber` bir egada bir xil belgi va tugash sanasini takror qo'shmaydi. `update_vip_subscriber`, `get_vip_subscribers` va `get_expiring_vip_subscribers` egani har bir parametrli so'rovda cheklaydi. `/vip_add`, `/vip_list` va `/vip_update` faqat egasining shaxsiy chatida ishlaydi. `VIP_EXPIRY_WARNING_DAYS` 0–90 oralig'ida bo'ladi; standart qiymat 7. Tonggi eslatma shu muddat oralig'idagi faol yozuvlarni faqat egasining shaxsiy xabariga kiritadi. Obunachi belgisi AI, ommaviy post, nashr navbati matni yoki umumiy jurnalga yuborilmaydi.
+
+## `voice_style_profiles` jadvali
+
+25-migratsiya egasining Bayzak0f ovoz kartasini saqlaydi. Jadval xom post namunalarini saqlamaydi.
+
+| Ustun | Vazifasi |
+| --- | --- |
+| `id` | Ovoz kartasining doimiy raqami. |
+| `owner_id`, `brand` | Karta egasi va `Bayzak0f` brendi. Bir egada brend uchun bitta faol karta bor. |
+| `profile_json` | Tekshirilgan umumiy belgilar: murojaat shakli, xavfsiz uslubiy iboralar, jumla uzunligi va tinish belgisi odatlari. |
+| `sample_count` | Aynan uchta muallif namunasi asosida tuzilganini bildiradi; namunalar matni emas. |
+| `created_at`, `updated_at` | Karta yaratilgan va yangilangan UTC vaqti. |
+
+`save_voice_style_profile`, `get_voice_style_profile` va `delete_voice_style_profile` egani parametrli SQL bilan cheklaydi. Saqlashdan oldin maydonlar, ruxsatli iboralar va raqamli jumla o'lchovlari tekshiriladi. Telegramdagi `/uslub_namuna` uchta matnni faqat vaqtinchalik xotirada yig'adi, uslubni mahalliy hisoblab, muvaffaqiyatli saqlagach xotiradan olib tashlaydi. Xom matn AI Routerga ham, jurnallarga ham yuborilmaydi. `/uslub` faqat umumiy kartani ko'rsatadi; `/uslub_tozalash` saqlangan profil va to'planayotgan namunalarni o'chiradi.
+
+Bayzak0f `/post` qoralamasi `content_queue.platform='internal'` va ichki arxiv manzili bilan yaratiladi. Ichki platforma oldindan ko'rinish va tasdiq uchun ishlaydi, lekin `claim_content_queue_publication` faqat ruxsat etilgan kanal nashrlarini qabul qilgani uchun hech qachon Telegram kanaliga yuborilmaydi. Tasdiqlangan versiya `approved` holatida arxivlanadi. `/post_edit ID | yangi matn` faqat ichki Bayzak0f qoralamasini tahrirlaydi; matn o'zgarganda versiya ortadi, avvalgi tasdiq barmoq izi va tugmasi yaroqsiz bo'ladi.
+
+## `fiscaluxe_media_campaigns` jadvali
+
+26-migratsiya W09-L05 uchun ruxsati tasdiqlangan yangilikni uch platforma qoralamasi bilan bog'laydi. Qoralamalar `content_queue` jadvalida alohida yozuv bo'lib qoladi; shu sabab ularning versiyasi, tasdiq holati, manzili va reja vaqti mustaqil yuritiladi.
+
+| Ustun | Vazifasi |
+| --- | --- |
+| `id`, `owner_id` | Kampaniya raqami va uni boshqaradigan Telegram egasi. |
+| `source_digest_item_id`, `source_key`, `external_id` | Qayta ishlatilgan ruxsatli W07-L03 yangilik yozuvi va uning barqaror manba kaliti. |
+| `source_kind`, `source_title`, `source_publisher`, `source_url`, `published_date` | Manba turi, sarlavha, nashriyot, asl havola va asl e'lon sanasi. |
+| `content_permission_source`, `platform_permission_status`, `platform_permission_source`, `acquisition_method`, `permission_confirmed_at` | Kontent egasi ruxsati, platforma sharti, materialni olish usuli va ruxsat tasdiqlangan vaqt. |
+| `source_summary`, `checked_facts_line`, `verified_figures_json`, `source_fingerprint` | AI ga berilgan tasdiqlangan xulosa, raqamlar ajratilgan qator, ishlatish mumkin bo'lgan raqamlar va manba o'zgarmaganini aniqlash izi. |
+| `instagram_format`, `youtube_format` | Tanlangan `karusel`/`reels` va `shorts`/`video5` ko'rinishlari. |
+| `campaign_key` | Ega, manba, formatlar va uch reja vaqtiga asoslangan takrorni to'xtatuvchi kalit. |
+| `telegram_queue_id`, `instagram_queue_id`, `youtube_queue_id` | Har platformaning `content_queue` qoralamasiga berilgan alohida ID. |
+| `created_at`, `updated_at` | Kampaniya yaratilgan va yangilangan UTC vaqti. |
+
+`get_fiscaluxe_media_source` faqat `news` yozuvini, `content_permission_status='approved'` hamda ruxsatli platforma holatini qaytaradi. Media uchun nashr sanasi, asl HTTPS havolasi, mazmunli xulosa va `Tekshirilgan raqamlar: ...` deb boshlangan bitta alohida qator majburiy. Ushbu qatordagi sonlar kampaniyaga nusxalanadi; AI yaratgan uch matn va keyingi muallif tahriri faqat shu raqamlar to'plamidan foydalana oladi. Uch platformada kamida bitta aynan bir xil tekshirilgan raqam bo'lmasa, qoralamalar saqlanmaydi. Karusel 5–7 slayd, Reels 350–850 belgi, Shorts ko'pi bilan 900 belgi, besh daqiqalik video 2400–2700 belgi bo'lishi tekshiriladi. Manba AI javobi kelganidan keyin, lekin qoralamalar saqlanishidan oldin yana tekshiriladi.
+
+`create_fiscaluxe_media_campaign` uchta `content_queue` yozuvini, har birining alohida tasdiq tokenini va kampaniya bog'lanishini bitta tranzaksiyada saqlaydi. Takror buyruq ayni kampaniya kalitini qaytaradi. `/media_holat ID` kampaniyadagi uch platformaning holatini ko'rsatadi. Tasdiq callback'i faqat tanlangan `content_queue` yozuvini `approved` qiladi; qolgan ikkitasining holatiga tegmaydi. Tasdiq vaqtida manba ruxsati va mazmun izi qayta solishtiriladi. Fiscaluxe uchun ommaviy nashr adapteri ulanmagan: tasdiq hech bir tashqi platformaga yuborish boshlamaydi.
+
+## `media_weekly_budgets` va `media_preparation_blocks` jadvallari
+
+27-migratsiya W09-L06 kontent kalendari va tayyorlov vaqt byudjetini qo'shadi. Tayyorlov vaqti nashr vaqtiga qo'shib yuborilmaydi: nashr `content_queue.scheduled_at` da, tayyorlov esa alohida blokda saqlanadi. Barcha mahalliy sanalar va soatlar `Asia/Tashkent` bo'yicha talqin qilinadi.
+
+`media_weekly_budgets` da egasining bir haftalik tayyorlov daqiqasi chegarasi saqlanadi. `week_start` — dushanba sanasi, `budget_minutes` — 0 dan 10080 daqiqagacha bo'lgan chegara. Bir egada bir haftaga bitta chegara bo'ladi. `planned_minutes`, qolgan va oshgan miqdor tayyorlov bloklaridan hisoblanadi. Rejalashtirilgan va bajarilgan bloklar byudjet sarfiga kiradi; bekor qilinganlari kirmaydi.
+
+`media_preparation_blocks` ustunlari:
+
+| Ustun | Vazifasi |
+| --- | --- |
+| `id`, `owner_id`, `content_queue_id` | Tayyorlov blokining doimiy ID si, egasi va bog'langan post qoralamasi. |
+| `preparation_date`, `start_time`, `end_time`, `duration_minutes` | Tayyorlov sanasi, boshlanish va tugash soati hamda davomiyligi. |
+| `timezone_name` | Faqat `Asia/Tashkent` qiymatiga ruxsat beradi. |
+| `status` | `scheduled`, `completed` yoki `cancelled` holati. |
+| `created_at`, `updated_at` | Blok yaratilgan va oxirgi yangilangan vaqt. |
+
+Bir egada bitta qoralama uchun ko'pi bilan bitta blok bo'ladi; qayta joylash mavjud yozuvni yangilaydi. Ajratish bitta tranzaksiyada haftalik byudjetni, post egasini, tayyorlov nashrdan oldin tugashini va universitet darslari, qo'lda band vaqtlar, kunlik reja bloklari hamda boshqa tayyorlov bilan kesishmasligini tekshiradi. `get_busy_intervals` rejalashtirilgan media tayyorlovlarini W05-L03 reja hisobiga ham uzatadi. Qoralama rad yoki bekor qilinganda bog'liq rejalashtirilgan tayyorlov ham `cancelled` bo'ladi.
+
+`get_content_calendar` faqat egasining yozuvlarini qaytaradi; haftaga nashr sanasi yoki tayyorlov sanasi kirgan postlar ro'yxatlanadi. `/content_move` nashr sanasi yoki soatini o'zgartirganda qoralama versiyasi ko'payadi va oldingi tasdiq bekor qilinadi. Yangi nashr vaqti tayyorlov tugashidan oldin qo'yilmaydi. Yangi matn, manzil yoki nashr vaqti tasdiqlanmaguncha nashrga yaroqli bo'lmaydi.
+
+## Nashr urinishlari va `content_publication_attempt_history`
+
+28-migratsiya `content_publication_attempts.attempt_no` ni qo'shib, egasining noaniq yuborish natijasini tekshirgan qarorlarini `content_publication_attempt_history` jadvalida saqlaydi. `content_queue.status` qoralamaning tasdiq va nashr holatini boshqaradi. Yuborish urinishining `sending` yoki `failed` holati navbatda egaga `tekshirish kerak` deb ko'rsatiladi; eski jarayon yopilib qolgan bo'lsa ham, tizim o'zi qayta yubormaydi.
+
+| Ustun | Vazifasi |
+| --- | --- |
+| `id` | Egasi tasdiqlagan qarorning doimiy raqami. |
+| `content_queue_id`, `attempt_no`, `version` | Qarorni aniq qoralama, yuborish urinish raqami va qoralama versiyasiga bog'laydi. |
+| `outcome` | `owner_confirmed_sent` yoki `owner_confirmed_not_sent` egasining qarorini saqlaydi. |
+| `destination`, `telegram_message_id` | Egasi tekshirgan kanal manzili va post topilganda mavjud Telegram xabar ID si. |
+| `error_type` | Ulanish xatosining faqat turi; xabar matni yoki maxfiy qiymatlar saqlanmaydi. |
+| `confirmed_by`, `confirmed_at` | Tekshiruvni bajargan ega va vaqt. |
+
+`get_content_queue_item` va `list_content_queue` joriy urinish holati, raqami va oxirgi egasi qarorini qo'shib qaytaradi. `/post_queue` noma'lum yoki jarayonda qolgan natijani `tekshirish kerak` deb ko'rsatadi. `/post_check ID` egaga sinov manzilini ko'rish va natijani tekshirish yo'riqnomasini beradi. Egasi yuborilgan postni topsa, `/post_check ID | urinish | yuborildi | xabar_ID` xabar ID sini qoralamaga atomar bog'lab, uni `published` qiladi. Egasi post yo'qligini tekshirsa, `/post_check ID | urinish | yuborilmadi` natijani tarixga yozadi va yangi urinishga faqat keyingi aniq amal bilan ruxsat beradi. `/post_retry ID` qayta yuborishni boshlaydi; u muvaffaqiyatsiz bo'lsa yana tekshiruv talab qiladi. Eskirgan urinish raqami yoki boshqa egaga tegishli ID rad etiladi.
+
+Jadval yuborish vaqtida `BEGIN IMMEDIATE` va qoralama ID si bo'yicha yagona faol urinishni ishlatadi. Ikki parallel so'rovdan faqat bittasi urinishni band qiladi. Telegram xabar matni, shaxsiy qaydlar va API kalitlari urinish tarixiga kiritilmaydi.

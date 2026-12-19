@@ -35,7 +35,7 @@ def test_migratsiya_takror_ishlaganda_til_jadvallari_saqlanadi(sinov_bazasi):
                 ("language_tracker", "vocab_cards"),
             )
         }
-    assert versions[-1] == 21
+    assert versions[-1] == 28
     assert tables == {"language_tracker", "vocab_cards"}
 
 

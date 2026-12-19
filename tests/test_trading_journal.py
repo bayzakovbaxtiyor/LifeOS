@@ -35,7 +35,7 @@ def test_migratsiya_takror_ishlaganda_jurnal_jadvali_bitta_qoladi(sinov_bazasi):
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
             ("trade_journal",),
         ).fetchone()[0]
-    assert versions[-1] == 21
+    assert versions[-1] == 28
     assert table_count == 1
 
 
